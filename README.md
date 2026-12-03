@@ -60,13 +60,19 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 
 ## Install (Windows)
 
-1. Install [mpv](https://mpv.io/installation/).
-2. Copy everything from this repo into `%APPDATA%\mpv` (press `Win+R`, type `%APPDATA%\mpv`, Enter; create the folder if it doesn't exist). Back up your own `mpv.conf` / `input.conf` first if you have them.
-3. Open `script-opts\thumbfast.conf` and set `mpv_path` to where your `mpv.exe` is (mine is `C:\mpv\mpv.exe`).
-4. Optional:
-   - **YouTube links**: put [yt-dlp](https://github.com/yt-dlp/yt-dlp) next to `mpv.exe` and drag links onto the player.
-   - **Live streams**: install [Streamlink](https://streamlink.github.io) and set `player=C:\path\to\mpv.exe` in its config. Then run `streamlink <url> best`.
-   - **Settings panel font**: it uses **Verdana**, which comes with Windows.
+1. Install [mpv](https://mpv.io/installation/) if you don't have it.
+2. Download **`mpv-config.zip`** from the [latest release](https://github.com/LukaLomidze211/mpv-config/releases/latest), unzip it, and double-click **`install.bat`**.
+
+That's it. The installer copies everything into `%APPDATA%\mpv`, backs up your old mpv settings first (to `mpv-backup-<date>`), and finds your `mpv.exe` so seek-bar thumbnails work.
+
+Or in PowerShell, one line:
+```powershell
+irm https://github.com/LukaLomidze211/mpv-config/releases/latest/download/install.ps1 | iex
+```
+
+Optional extras:
+- **YouTube links**: put [yt-dlp](https://github.com/yt-dlp/yt-dlp) next to `mpv.exe` and drag links onto the player.
+- **Live streams**: install [Streamlink](https://streamlink.github.io) and set `player=C:\path\to\mpv.exe` in its config. Then run `streamlink <url> best`.
 
 The `fonts` folder includes **Urbanist Sub**, a modified [Urbanist](https://github.com/coreyhu/Urbanist) (rounded "t", heavier weight) made for subtitles. Pick it in Settings → Subtitles → Font.
 
@@ -83,6 +89,7 @@ The `fonts` folder includes **Urbanist Sub**, a modified [Urbanist](https://gith
 | `scripts/skipintro.lua` | Skip intro / next episode |
 | `scripts/episode-subs.lua` | Finds subtitle files by episode number |
 | `scripts/thumbfast.lua` | Thumbnail previews (unmodified) |
+| `install.bat`, `install.ps1` | One-click installer |
 
 ## Credits and licences
 
