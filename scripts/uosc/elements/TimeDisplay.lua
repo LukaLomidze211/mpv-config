@@ -11,6 +11,39 @@ function TimeDisplay:init(props)
 	if self.mode == 'behind' then -- keep the timer counting while paused too
 		self:observe_mp_property('user-data/live-behind', function() if self:get_visibility() > 0 then request_render() end end)
 	end
+	if self.mode == 'elapsed' then
+		-- hovering the time slides out -5 / +5 buttons on both sides of it
+		self.expanded, self.progress = false, 0
+		self.collapse_timer = mp.add_timeout(0.35, function() self:set_expanded(false) end)
+		self.collapse_timer:kill()
+		self.anim_timer = mp.add_periodic_timer(1 / 60, function()
+			local step = (1 / 60) / 0.16
+			self.progress = clamp(0, self.progress + (self.expanded and step or -step), 1)
+			request_render()
+			if self.progress == (self.expanded and 1 or 0) then self.anim_timer:kill() end
+		end)
+		self.anim_timer:kill()
+	end
+end
+
+function TimeDisplay:set_expanded(value)
+	if self.expanded == value then return end
+	self.expanded = value
+	if not self.anim_timer:is_enabled() then self.anim_timer:resume() end
+end
+
+function TimeDisplay:on_global_mouse_move()
+	if self.mode ~= 'elapsed' then return end
+	local inside = cursor.x >= self.ax and cursor.x <= self.bx and cursor.y >= self.ay and cursor.y <= self.by
+	if self:get_visibility() > 0 and inside then
+		self.collapse_timer:kill()
+		self:set_expanded(true)
+	elseif self.expanded and not self.collapse_timer:is_enabled() then
+		self.collapse_timer:resume()
+	end
+end
+function TimeDisplay:on_global_mouse_leave()
+	if self.mode == 'elapsed' then self:set_expanded(false) end
 end
 
 local PILL_OPACITY = 0.15 -- darkness of the oval behind the time (0 = none, 1 = solid)
@@ -67,9 +100,13 @@ function TimeDisplay:render()
 		w = text_width('-' .. fmt(state.duration), {size = size}) + size * 1.4
 	end
 	local h = height * 0.82
+	-- -5 / +5 buttons (elapsed time only): how far they're slid out, 0..1
+	local p = self.mode == 'elapsed' and (1 - (1 - (self.progress or 0)) ^ 3) or 0
+	local btn, bgap = h, 4 * state.scale
+	local extra = (btn + bgap) * 2 * p
 	-- custom: make this slot exactly as wide as the pill (no empty space next to it)
 	if self.control and height > 0 then
-		local want = math.ceil((w + 4) / height * 4) / 4 -- rounded so it doesn't jitter every second
+		local want = math.ceil((w + 4) / height * 4) / 4 + extra / height -- rounded so it doesn't jitter every second
 		if math.abs(want - self.control.ratio) > 0.01 then
 			self.control.ratio = want
 			mp.add_timeout(0, function() Elements:maybe('controls', 'update_dimensions') end)
@@ -89,6 +126,24 @@ function TimeDisplay:render()
 			mp.command('script-binding golive/go-live')
 		end)
 		if hover then ass:tooltip({ax = cx - w / 2, ay = self.ay, bx = cx + w / 2, by = self.by}, 'Jump to live') end
+	end
+	if p > 0.01 then
+		for _, b in ipairs({{-1, 'replay_5', 'golive/back-5', 'Back 5 s'}, {1, 'forward_5', 'golive/forward-5', 'Forward 5 s'}}) do
+			-- slide out from behind the time to either side, fading in
+			local bx = cx + b[1] * (w / 2 + bgap + btn / 2) * p
+			local r = {ax = bx - btn / 2, ay = cy - btn / 2, bx = bx + btn / 2, by = cy + btn / 2}
+			local hv = p > 0.9 and cursor.x >= r.ax and cursor.x <= r.bx and cursor.y >= r.ay and cursor.y <= r.by
+			ass:rect(r.ax, r.ay, r.bx, r.by, {
+				color = '000000', radius = btn / 2, opacity = (hv and 0.45 or PILL_OPACITY) * visibility * p,
+			})
+			ass:icon(bx, cy, btn * 0.72, b[2], {
+				color = fg, border = options.text_border * state.scale, border_color = bg, opacity = visibility * p,
+			})
+			if p > 0.9 then
+				cursor:zone('primary_click', r, function() mp.command('script-binding ' .. b[3]) end)
+				if hv then ass:tooltip({ax = r.ax, ay = self.ay, bx = r.bx, by = self.by}, b[4]) end
+			end
+		end
 	end
 	ass:txt(cx, cy, 5, text, {
 		size = size,

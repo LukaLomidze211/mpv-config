@@ -14,7 +14,7 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 
 **Control bar**
 - Seek bar in the middle of the button row, pill style with a glow, chapter markers that light up as you pass them, thumbnail previews on hover ([thumbfast](https://github.com/po5/thumbfast))
-- Time played on the left, length on the right (hover it to see time remaining)
+- Time played on the left (hover it for -5 s / +5 s buttons), length on the right (hover it to see time remaining)
 - Volume button that slides out a slider on hover
 - Buttons for subtitles, audio tracks, chapters, episode list, settings and fullscreen. Right-click opens the full menu
 
