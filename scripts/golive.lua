@@ -9,6 +9,7 @@ end)
 local flash_ov = mp.create_osd_overlay("ass-events")
 flash_ov.res_y = 720
 local flash_icon, flash_label, flash_start, flash_hold, flash_anim = "", "", -10, 0, nil
+local flash_inner, flash_mirror = nil, false -- number drawn inside the icon / icon flipped left-right
 local FLASH_IN, FLASH_FADE = 0.12, 0.3 -- quick fade in, then (hold, then) fade out while growing
 
 local function ass_text(s) return (s or ""):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}") end
@@ -32,8 +33,14 @@ local function draw_flash()
     local width = 720 * ((aspect and aspect > 0) and aspect or 16/9)
     local cx, cy = math.floor(width / 2), 360
     local style = "\\bord2\\shad0\\1c&H" .. ACCENT .. "&\\3c&H000000&\\1a&H" .. alpha(1) .. "&\\3a&H" .. alpha(0.85) .. "&"
-    local out = "{\\an5\\pos(" .. cx .. "," .. math.floor(cy - 12 * grow) .. ")" .. style ..
-        "\\fnMaterialIconsRound-Regular\\fs" .. math.floor(108 * grow + 0.5) .. "}" .. flash_icon
+    local fs = math.floor(108 * grow + 0.5)
+    local iy = math.floor(cy - 12 * grow)
+    local out = "{\\an5\\pos(" .. cx .. "," .. iy .. ")" .. style .. (flash_mirror and "\\fry180" or "") ..
+        "\\fnMaterialIconsRound-Regular\\fs" .. fs .. "}" .. flash_icon
+    if flash_inner then -- e.g. the "15" inside the circle arrow
+        out = out .. "\n{\\an5\\pos(" .. cx .. "," .. math.floor(iy + fs * 0.06) .. ")" .. style ..
+            "\\fnArial\\b1\\fs" .. math.floor(fs * (#flash_inner > 1 and 0.23 or 0.26) + 0.5) .. "}" .. flash_inner
+    end
     if flash_label ~= "" then
         out = out .. "\n{\\an8\\pos(" .. cx .. "," .. math.floor(cy + 40 * grow) .. ")" .. style ..
             "\\fnArial\\b1\\fs" .. math.floor(32 * grow + 0.5) .. "}" .. ass_text(flash_label)
@@ -43,8 +50,9 @@ local function draw_flash()
 end
 
 -- hold = seconds to stay at full strength before fading (so names can be read)
-function flash(icon, label, hold)
+function flash(icon, label, hold, inner, mirror)
     flash_icon, flash_label, flash_hold, flash_start = icon, label or "", hold or 0, mp.get_time()
+    flash_inner, flash_mirror = inner, mirror or false
     if not flash_anim then flash_anim = mp.add_periodic_timer(1 / 60, draw_flash) end
     draw_flash()
 end
@@ -164,7 +172,9 @@ local function show_skip(delta)
         skip_total = delta
     end
     skip_last = now
-    flash(skip_total < 0 and "fast_rewind" or "fast_forward", (skip_total < 0 and "-" or "+") .. math.abs(skip_total) .. " s")
+    -- the same circle-arrow as the -5 / +5 buttons next to the time, with the seconds inside it
+    -- (forward = the same arrow flipped)
+    flash("replay", "", 0, tostring(math.abs(skip_total)), skip_total > 0)
 end
 
 local function skip(delta) safe_seek(delta) show_skip(delta) end

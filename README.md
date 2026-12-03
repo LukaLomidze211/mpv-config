@@ -15,6 +15,7 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 **Control bar**
 - Seek bar in the middle of the button row, pill style with a glow, chapter markers that light up as you pass them, thumbnail previews on hover ([thumbfast](https://github.com/po5/thumbfast))
 - Time played on the left (hover it for -5 s / +5 s buttons), length on the right (hover it to see time remaining)
+- Previous / next episode buttons
 - Volume button that slides out a slider on hover
 - Buttons for subtitles, audio tracks, chapters, episode list, settings and fullscreen. Right-click opens the full menu
 
@@ -28,7 +29,7 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 **Shows and movies**
 - **Continue watching** (`/`): your last 5 shows or movies; pick one to continue exactly where you stopped
 - Per-show memory of volume, subtitle/audio delay, subtitle size and chosen tracks
-- **Skip intro** / **Next episode** button (Netflix style) when the file has opening / ending chapters
+- **Skip intro** / **Next episode** button (Netflix style). Uses the file's chapters when it has them; otherwise it finds the opening and the credits itself by comparing the audio of the episodes in the folder (the opening/ending songs repeat), or, for credits with different music each episode, by spotting the black end-credits screen. Runs once per episode in the background and is saved
 - Episode list shows only the videos in the folder; separate subtitle files are found by episode number
 - Big centre icons (like the pause icon) for skipping, track changes, chapters, episodes, delays and screenshots
 
@@ -86,7 +87,9 @@ The `fonts` folder includes **Urbanist Sub**, a modified [Urbanist](https://gith
 | `scripts/golive.lua` | Live-stream tools, centre flash icons, top-right time ring, safe seeking |
 | `scripts/lastwatched.lua` | Continue watching |
 | `scripts/showvolume.lua` | Per-show / per-movie memory |
-| `scripts/skipintro.lua` | Skip intro / next episode |
+| `scripts/skipintro.lua` | Skip intro / next episode button |
+| `scripts/skipdetect.lua` | Finds intros and credits without chapters (audio matching + black-screen check) |
+| `bin/fpcalc.exe` | Chromaprint's audio fingerprinter, used by skipdetect |
 | `scripts/episode-subs.lua` | Finds subtitle files by episode number |
 | `scripts/thumbfast.lua` | Thumbnail previews (unmodified) |
 | `install.bat`, `install.ps1` | One-click installer |
@@ -97,3 +100,4 @@ The `fonts` folder includes **Urbanist Sub**, a modified [Urbanist](https://gith
 - [thumbfast](https://github.com/po5/thumbfast) by po5 — MPL-2.0 (`licenses/thumbfast-LICENSE.MPL`).
 - [Urbanist](https://github.com/coreyhu/Urbanist) by Corey Hu — SIL Open Font License; the modified version is renamed "Urbanist Sub" as the licence requires (`licenses/UrbanistSub-OFL.txt`).
 - Material Icons (in `uosc_icons.otf`) by Google — Apache 2.0.
+- `fpcalc` from [Chromaprint](https://github.com/acoustid/chromaprint) 1.5.1 by Lukáš Lalinský / AcoustID — MIT, includes parts of FFmpeg under LGPL (`licenses/chromaprint-fpcalc-LICENSE.md`). Unmodified official Windows build.

@@ -1,5 +1,6 @@
 # personal data mpv and the scripts create while you watch - never upload these
 watch_later/
+cache/
 mpv.log
 *.log
 recent-shows.json

@@ -36,7 +36,7 @@ if ((Test-Path $dest) -and (Get-ChildItem $dest -Force | Select-Object -First 1)
 
 # copy the setup (your watch history / per-show settings in the folder are left alone)
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-foreach ($item in @("mpv.conf", "input.conf", "scripts", "script-opts", "fonts")) {
+foreach ($item in @("mpv.conf", "input.conf", "scripts", "script-opts", "fonts", "bin")) {
     Copy-Item -Path (Join-Path $src $item) -Destination $dest -Recurse -Force
 }
 

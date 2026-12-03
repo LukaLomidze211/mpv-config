@@ -136,9 +136,14 @@ function TimeDisplay:render()
 			ass:rect(r.ax, r.ay, r.bx, r.by, {
 				color = '000000', radius = btn / 2, opacity = (hv and 0.45 or PILL_OPACITY) * visibility * p,
 			})
-			ass:icon(bx, cy, btn * 0.72, b[2], {
-				color = fg, border = options.text_border * state.scale, border_color = bg, opacity = visibility * p,
-			})
+			-- circle arrow with "5" inside, drawn the same way as the big skip flash (golive.lua)
+			local fs = btn * 0.78
+			local al = string.format('%02X', round(255 - 255 * visibility * p))
+			local st = string.format('\\bord%.2f\\shad0\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&', options.text_border * state.scale, fg, bg, al, al)
+			ass:new_event()
+			ass:append(string.format('{\\rDefault\\an5\\pos(%.1f,%.1f)%s%s\\fnMaterialIconsRound-Regular\\fs%.1f}replay', bx, cy, st, b[1] > 0 and '\\fry180' or '', fs))
+			ass:new_event()
+			ass:append(string.format('{\\rDefault\\an5\\pos(%.1f,%.1f)%s\\fnArial\\b1\\fs%.1f}5', bx, cy + fs * 0.06, st, fs * 0.26))
 			if p > 0.9 then
 				cursor:zone('primary_click', r, function() mp.command('script-binding ' .. b[3]) end)
 				if hv then ass:tooltip({ax = r.ax, ay = self.ay, bx = r.bx, by = self.by}, b[4]) end

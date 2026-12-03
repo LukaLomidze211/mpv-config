@@ -91,7 +91,8 @@ function Button:render()
 	local x, y = round(self.ax + (self.bx - self.ax) / 2), round(self.ay + (self.by - self.ay) / 2)
 	-- custom: play/pause glyphs look small next to the others, draw them bigger
 	local icon_size = (self.icon == 'pause' or self.icon == 'play_arrow') and self.font_size * 1.3
-		or (self.icon == 'crop_free' or self.icon == 'fullscreen_exit') and self.font_size * 1.25 or self.font_size
+		or (self.icon == 'crop_free' or self.icon == 'fullscreen_exit') and self.font_size * 1.25
+		or (self.icon == 'skip_previous' or self.icon == 'skip_next') and self.font_size * 1.55 or self.font_size
 	ass:icon(x, y, icon_size, self.icon, {
 		color = foreground,
 		border = self.active and 0 or options.text_border * state.scale,
