@@ -4,6 +4,8 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 
 ![The player](screenshots/player.jpg)
 
+![Seek bar with chapter markers and the opening / ending marked](screenshots/player-chapters.jpg)
+
 ![Shortcuts sheet (H): every key explained, click one to change it](screenshots/shortcuts.jpg)
 
 | Settings panel | Subtitles | Video |
