@@ -2,6 +2,10 @@
 
 My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://github.com/tomasklaen/uosc) interface, a settings panel, a shortcuts sheet with key remapping, and extras for watching shows and Twitch / YouTube / Kick live streams.
 
+![The player](screenshots/player.jpg)
+
+![Shortcuts sheet (H): every key explained, click one to change it](screenshots/shortcuts.jpg)
+
 | Settings panel | Subtitles | Video |
 |---|---|---|
 | ![Sync tab](screenshots/settings-sync.png) | ![Subtitles tab](screenshots/settings-subtitles.png) | ![Video tab](screenshots/settings-video.png) |
