@@ -1,0 +1,18 @@
+# personal data mpv and the scripts create while you watch - never upload these
+watch_later/
+mpv.log
+*.log
+recent-shows.json
+show-volume.json
+quickpanel.json
+last-watched.txt
+input.conf.original
+*.bak
+screenshots/mpv-shot*
+
+# fonts you add yourself (trial / paid fonts can't be shared); the ones this setup needs are listed below
+fonts/*
+!fonts/uosc_icons.otf
+!fonts/uosc_textures.ttf
+!fonts/UrbanistSub-Regular.ttf
+!fonts/UrbanistSub-Bold.ttf
