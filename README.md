@@ -56,7 +56,8 @@ My personal [mpv](https://mpv.io) setup for Windows: a restyled [uosc](https://g
 | `←` `→` / `Ctrl+←` `Ctrl+→` | Back / forward 5 s / 30 s |
 | Wheel, `↑` `↓` / `M` | Volume / mute |
 | `C` / `V` / `B` | Subtitles on/off / next subtitle track / next audio track |
-| `Enter` / `Page Down` | Next / previous chapter |
+| `Enter` | Skip intro / Next episode when that button shows, otherwise next chapter |
+| `Page Up` / `Page Down` | Next / previous chapter |
 | `Numpad 1` / `Numpad 2` | Previous / next episode |
 | `P` / `/` | Episode list / continue watching |
 | `D` / `H` | Settings panel / shortcuts sheet |
