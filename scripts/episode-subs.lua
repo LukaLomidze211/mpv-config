@@ -1,7 +1,8 @@
 -- Finds a separately downloaded subtitle for the episode you're watching, even when
 -- its file name is different from the video's. It matches by episode number
--- (S01E05, 1x05, Ep 05, " - 05" ...) and looks in the video's folder and in
--- sub-folders like "Subs" / "Subtitles" (one level down, any name).
+-- (S01E05, 1x05, Ep 05, " - 05" ...) and looks in the video's folder and in its
+-- subtitle folders ("Subs", "Subtitles", "English"... and the folders inside them).
+-- Other folders (e.g. other movies next to the video) are never searched.
 local utils = require "mp.utils"
 
 local SUB_EXT = { srt = true, ass = true, ssa = true, vtt = true, sub = true }
@@ -38,18 +39,31 @@ local function same_episode(a, b)
     return false
 end
 
-local function sub_files(dir, out, depth)
+local function is_sub_dir(name)
+    local n = name:lower()
+    return n:find("sub") or n:find("eng") or n:find("srt")
+end
+
+-- in_subdir: whether the file is inside a subtitle folder (then it surely belongs to this video)
+local function sub_files(dir, out, depth, in_subdir)
     local files = utils.readdir(dir, "files") or {}
     for _, f in ipairs(files) do
         local ext = f:match("%.([^%.]+)$")
-        if ext and SUB_EXT[ext:lower()] then table.insert(out, utils.join_path(dir, f)) end
+        if ext and SUB_EXT[ext:lower()] then table.insert(out, { path = utils.join_path(dir, f), in_subdir = in_subdir }) end
     end
     if depth > 0 then
         for _, d in ipairs(utils.readdir(dir, "dirs") or {}) do
-            sub_files(utils.join_path(dir, d), out, depth - 1)
+            -- top level: only subtitle folders; inside one, any folder ("Subs/<episode name>/")
+            if in_subdir or is_sub_dir(d) then sub_files(utils.join_path(dir, d), out, depth - 1, true) end
         end
     end
     return out
+end
+
+-- first word of the show's name ("Invincible", "Silo"...), to tell its subtitles apart from
+-- other files in the same folder
+local function first_word(name)
+    return (name:lower():gsub("^%b[]", ""):match("%a%a+"))
 end
 
 mp.register_event("file-loaded", function()
@@ -66,10 +80,14 @@ mp.register_event("file-loaded", function()
     end
 
     local added = 0
-    for _, sub in ipairs(sub_files(dir, {}, 1)) do
+    local show = first_word(name)
+    for _, s in ipairs(sub_files(dir, {}, 2, false)) do
+        local sub = s.path
         local _, sname = utils.split_path(sub)
         local skey = episode_key(" " .. sname .. " ")
-        if skey and same_episode(key, skey) and not loaded[sub:lower()] then
+        -- a subtitle loose in the same folder must also name the same show
+        local same_show = s.in_subdir or (show and sname:lower():find(show, 1, true))
+        if skey and same_show and same_episode(key, skey) and not loaded[sub:lower()] then
             mp.commandv("sub-add", sub, added == 0 and "select" or "auto")
             added = added + 1
         end
