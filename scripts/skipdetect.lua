@@ -18,10 +18,11 @@ local INTRO_LEN = 1200  -- seconds from the start searched for the opening (some
 local END_LEN = 300     -- seconds from the end searched for the credits
 local MIN_INTRO, MAX_INTRO = 15, 150
 local MIN_CREDITS = 20
+local MIN_SCENE = 20    -- seconds left after the ending song that count as a post-credits scene
 local STEP = 4096 / 11025 / 3  -- seconds per fingerprint value (Chromaprint: 11025 Hz, frames overlap 2/3)
 local MAX_BITS = 6      -- two moments count as "the same sound" when at most 6 of 32 bits differ
 local GAP = 12          -- short differences (up to ~1.5 s) inside a matching stretch are allowed
-local VERSION = 4       -- bump to throw away saved results after changing the method
+local VERSION = 5       -- bump to throw away saved results after changing the method
 
 local VIDEO_EXT = {}
 for e in ("mkv mp4 avi webm mov m4v wmv flv ts m2ts mpg mpeg"):gmatch("%S+") do VIDEO_EXT[e] = true end
@@ -119,6 +120,10 @@ local function compare(A, B)
             -- stored as "seconds before the end" (the fingerprint covers the last end_len seconds)
             ra.credits = A.end_len - (a1 - 1) * STEP
             rb.credits = B.end_len - (b1 - 1) * STEP
+            -- where the matching ending stops (seconds before the end): anything long after it
+            -- is a post-credits scene
+            ra.cend = math.max(0, A.end_len - a2 * STEP)
+            rb.cend = math.max(0, B.end_len - b2 * STEP)
         end
     end
     return ra, rb
@@ -226,12 +231,24 @@ local function natural_less(a, b)
     return pad(a) < pad(b)
 end
 
+-- only files named like episodes are compared (a folder of movies would otherwise match e.g. the
+-- same studio logo): "S01E02", "1x02", "E05", "Ep 5", "Episode 5", "- 05", "[05]", "#05", "Show 05"
+local function looks_like_episode(name)
+    local n = " " .. name:lower():gsub("%.[^%.]+$", "") .. " "
+    for _, p in ipairs({ "s%d+%s*e%d+", "%d+x%d%d", "[%s%._]e%d+[%s%._v]", "[%s_]%d%d%d?%s$", "[^%a]ep%.?%s*%d+", "episode%s*%d+",
+        "%s%-%s+%d+[%s%.v]", "%[%d+%]", "#%d+", "season" }) do
+        if n:find(p) then return true end
+    end
+    return false
+end
+
 local function neighbours(path)
     local dir, name = utils.split_path(path)
+    if not looks_like_episode(name) then return {} end
     local list = {}
     for _, f in ipairs(utils.readdir(dir, "files") or {}) do
         local ext = (f:match("%.([^%.]+)$") or ""):lower()
-        if VIDEO_EXT[ext] then list[#list + 1] = f end
+        if VIDEO_EXT[ext] and (f == name or looks_like_episode(f)) then list[#list + 1] = f end
     end
     table.sort(list, natural_less)
     local idx
@@ -248,7 +265,10 @@ local function publish(path)
     local m = markers[path]
     -- (a result found while comparing a neighbouring episode counts too)
     if m and (m.intro or m.credits or m.done) then
-        mp.set_property_native("user-data/skip-markers", { intro = m.intro, credits = m.credits })
+        -- post-credits scene: every comparison must agree that the ending stops well before the end
+        local scene = nil
+        if m.credits and m.cend and m.cend >= MIN_SCENE and m.cend < m.credits - 10 then scene = m.cend end
+        mp.set_property_native("user-data/skip-markers", { intro = m.intro, credits = m.credits, scene = scene })
         msg.info(string.format("markers: intro %s, credits %s s before the end",
             m.intro and string.format("%.1f-%.1f", m.intro[1], m.intro[2]) or "none", m.credits and string.format("%.1f", m.credits) or "none"))
     else
@@ -280,6 +300,7 @@ local function merge(path, r, other)
         m.intro = pick_intro(m.intro_c)
     end
     if r.credits and (not m.credits or r.credits > m.credits) then m.credits = r.credits end
+    if r.cend then m.cend = math.min(m.cend or math.huge, r.cend) end
     markers[path] = m
 end
 

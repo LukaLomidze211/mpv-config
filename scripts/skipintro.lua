@@ -10,6 +10,8 @@ local INTRO = { "^op%d*$", "^op%d*[%s%-_:]", "opening", "^opening", "theme song"
 -- "Intro" / "Prologue" chapters are often the cold open (real story before the opening),
 -- so they only count as the opening when the file has no real "Opening"/"OP" chapter
 local WEAK_INTRO = { "^intro$", "^intro[%s%-_:]", "^introduction" }
+-- "Post-credits scene", "After credits", "Stinger"... are story, not ending
+local SCENE = { "post", "after", "stinger", "mid.?credit", "epilogue", "bonus" }
 local OUTRO = { "^ed%d*$", "^ed%d*[%s%-_:]", "ending", "outro", "credits", "^preview" }
 
 local function matches(title, patterns)
@@ -38,31 +40,40 @@ local function chapter_parts()
     local op, ed = false, false
     for _, c in ipairs(mp.get_property_native("chapter-list") or {}) do
         if matches(c.title, INTRO) or matches(c.title, WEAK_INTRO) then op = true end
-        if matches(c.title, OUTRO) then ed = true end
+        if matches(c.title, OUTRO) and not matches(c.title, SCENE) then ed = true end
     end
     return op, ed
 end
 local function has_skip_chapters() local op, ed = chapter_parts() return op or ed end
 
 local chapter_kind, marker_kind, intro_end = "", "", nil
-local function update() set_kind(chapter_kind ~= "" and chapter_kind or marker_kind) end
+-- post-credits scene (start time, 0 = none): a second button "Post-Credits Scene" next to
+-- "Next episode" while the credits run
+local chapter_scene, marker_scene = 0, 0
+mp.set_property_native("user-data/skip-scene", 0)
+local function update()
+    set_kind(chapter_kind ~= "" and chapter_kind or marker_kind)
+    local scene = chapter_kind ~= "" and chapter_scene or marker_scene
+    if mp.get_property_native("user-data/skip-scene") ~= scene then mp.set_property_native("user-data/skip-scene", scene) end
+end
 
 mp.observe_property("time-pos", "number", function(_, t)
     if not t then return end
     local op_ch, ed_ch = chapter_parts()
     local m = mp.get_property_native("user-data/skip-markers") or {}
     local dur = mp.get_property_number("duration")
-    local kind = ""
+    local kind, scene = "", 0
     if not op_ch and m.intro and t >= m.intro[1] and t < m.intro[2] - 2 then
         kind, intro_end = "intro", m.intro[2]
     elseif not ed_ch and m.credits and dur and t >= dur - m.credits and t < dur - 1 then
         kind = has_next() and "next" or "outro"
+        if m.scene and t < dur - m.scene - 1 then scene = dur - m.scene end
     end
-    if kind ~= marker_kind then marker_kind = kind update() end
+    if kind ~= marker_kind or scene ~= marker_scene then marker_kind, marker_scene = kind, scene update() end
 end)
 
 mp.observe_property("chapter", "number", function(_, ch)
-    local kind = ""
+    local kind, scene = "", 0
     if ch and ch >= 0 then
         local list = mp.get_property_native("chapter-list") or {}
         local c = list[ch + 1]
@@ -70,22 +81,26 @@ mp.observe_property("chapter", "number", function(_, ch)
             local has_real_op = false
             for _, x in ipairs(list) do if matches(x.title, INTRO) then has_real_op = true break end end
             if matches(c.title, INTRO) or (not has_real_op and matches(c.title, WEAK_INTRO)) then kind = "intro"
-            elseif matches(c.title, OUTRO) then
+            elseif matches(c.title, OUTRO) and not matches(c.title, SCENE) then
                 -- ending: "Next episode" when there is one, otherwise "Skip ending"
                 local pos, n = mp.get_property_number("playlist-pos", 0), mp.get_property_number("playlist-count", 1)
                 kind = (pos + 1 < n) and "next" or "outro"
+                -- a chapter after the credits that isn't a preview etc. = post-credits scene
+                local after = list[ch + 2]
+                if after and (matches(after.title, SCENE) or not matches(after.title, OUTRO)) then scene = after.time end
             end
         end
     end
     -- the chapter names, in case they need checking:  mpv console (`) -> print-text ${chapter-list}
     mp.msg.info("chapter " .. tostring(ch) .. " -> " .. (kind == "" and "normal" or kind))
-    chapter_kind = kind
+    chapter_kind, chapter_scene = kind, scene
     update()
 end)
 
 mp.register_event("end-file", function()
-    chapter_kind, marker_kind = "", ""
+    chapter_kind, marker_kind, chapter_scene, marker_scene = "", "", 0, 0
     mp.set_property_native("user-data/skip-kind", "")
+    mp.set_property_native("user-data/skip-scene", 0)
 end)
 
 local function skip()
@@ -112,4 +127,10 @@ mp.add_key_binding(nil, "enter", function()
     if kind ~= "" then skip() return end
     mp.command("no-osd add chapter 1")
     mp.commandv("script-message-to", "golive", "flash-chapter", "next")
+end)
+
+-- jump past the credits to the post-credits scene
+mp.add_key_binding(nil, "scene", function()
+    local t = mp.get_property_native("user-data/skip-scene") or 0
+    if t > 0 then mp.commandv("seek", t, "absolute") end
 end)
