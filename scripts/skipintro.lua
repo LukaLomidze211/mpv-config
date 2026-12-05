@@ -79,7 +79,7 @@ end)
 
 mp.register_event("end-file", function() mp.set_property_native("user-data/skip-kind", "") end)
 
-mp.add_key_binding(nil, "skip", function()
+local function skip()
     local kind = mp.get_property_native("user-data/skip-kind")
     if kind == "next" then mp.command("playlist-next") return end
     if marker_kind ~= "" and not has_skip_chapters() then -- found by audio matching
@@ -93,4 +93,14 @@ mp.add_key_binding(nil, "skip", function()
     else
         mp.command("playlist-next")
     end
+end
+
+mp.add_key_binding(nil, "skip", skip)
+
+-- Enter: skip intro / next episode while that button is showing, otherwise next chapter
+mp.add_key_binding(nil, "enter", function()
+    local kind = mp.get_property_native("user-data/skip-kind") or ""
+    if kind ~= "" then skip() return end
+    mp.command("no-osd add chapter 1")
+    mp.commandv("script-message-to", "golive", "flash-chapter", "next")
 end)
