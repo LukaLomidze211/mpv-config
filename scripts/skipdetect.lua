@@ -242,13 +242,32 @@ local function looks_like_episode(name)
     return false
 end
 
+-- the show's name from a file name: "Invincible.2021.S04E06.1080p..." -> "invincible",
+-- "[Group] Fullmetal Alchemist - 051 - Title" -> "fullmetal alchemist" ("" = can't tell)
+local function show_key(name)
+    local n = name:lower():gsub("%.[^%.]+$", "")
+    n = n:gsub("^www%.%S+%s*%-%s*", "")          -- "www.Site.org - " in front
+    n = n:gsub("^%s*%b[]", ""):gsub("^%s*%b()", "") -- "[Group] " in front
+    local cut = n:find("s%d+%s*e%d+") or n:find("%d+x%d%d") or n:find("[%s%._%-]e%d+[%s%._v]")
+        or n:find("[%s%._]ep%.?%s*%d") or n:find("episode") or n:find("%s%-%s+%d")
+    if cut then n = n:sub(1, cut - 1) end
+    n = n:gsub("[%(%[]?%d%d%d%d[%)%]]?", " ")     -- years
+    n = n:gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if not cut then n = n:gsub("%s%d%d?%d?$", "") end -- "Show 05" -> "show"
+    return n
+end
+local function same_show(a, b)
+    local ka, kb = show_key(a), show_key(b)
+    return ka == "" or kb == "" or ka == kb
+end
+
 local function neighbours(path)
     local dir, name = utils.split_path(path)
     if not looks_like_episode(name) then return {} end
     local list = {}
     for _, f in ipairs(utils.readdir(dir, "files") or {}) do
         local ext = (f:match("%.([^%.]+)$") or ""):lower()
-        if VIDEO_EXT[ext] and (f == name or looks_like_episode(f)) then list[#list + 1] = f end
+        if VIDEO_EXT[ext] and (f == name or (looks_like_episode(f) and same_show(f, name))) then list[#list + 1] = f end
     end
     table.sort(list, natural_less)
     local idx

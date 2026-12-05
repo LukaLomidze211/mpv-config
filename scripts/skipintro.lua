@@ -29,8 +29,40 @@ local function set_kind(kind)
         mp.set_property_native("user-data/skip-kind", kind)
     end
 end
-local function has_next() 
-    return mp.get_property_number("playlist-pos", 0) + 1 < mp.get_property_number("playlist-count", 1)
+-- the show's name from a file name: "Invincible.2021.S04E06.1080p..." -> "invincible",
+-- "[Group] Fullmetal Alchemist - 051 - Title" -> "fullmetal alchemist" ("" = can't tell)
+local function show_key(name)
+    local n = name:lower():gsub("%.[^%.]+$", "")
+    n = n:gsub("^www%.%S+%s*%-%s*", "")          -- "www.Site.org - " in front
+    n = n:gsub("^%s*%b[]", ""):gsub("^%s*%b()", "") -- "[Group] " in front
+    local cut = n:find("s%d+%s*e%d+") or n:find("%d+x%d%d") or n:find("[%s%._%-]e%d+[%s%._v]")
+        or n:find("[%s%._]ep%.?%s*%d") or n:find("episode") or n:find("%s%-%s+%d")
+    if cut then n = n:sub(1, cut - 1) end
+    n = n:gsub("[%(%[]?%d%d%d%d[%)%]]?", " ")     -- years
+    n = n:gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if not cut then n = n:gsub("%s%d%d?%d?$", "") end -- "Show 05" -> "show"
+    return n
+end
+local function same_show(a, b)
+    local ka, kb = show_key(a), show_key(b)
+    return ka == "" or kb == "" or ka == kb
+end
+
+-- the next playlist entry of the same show (a folder of mixed files: skips other shows/movies)
+local function next_index()
+    local list = mp.get_property_native("playlist") or {}
+    local pos = mp.get_property_number("playlist-pos", 0)
+    local cur = list[pos + 1]
+    if not cur or not cur.filename then return nil end
+    local function base(f) return (f:match("([^/\\]+)$") or f) end
+    for i = pos + 2, #list do
+        if list[i].filename and same_show(base(list[i].filename), base(cur.filename)) then return i - 1 end
+    end
+end
+local function has_next() return next_index() ~= nil end
+local function play_next()
+    local i = next_index()
+    if i then mp.commandv("playlist-play-index", i) end
 end
 
 -- which parts have their own chapters? Those are used; whatever has no chapter (e.g. a file with
@@ -95,8 +127,7 @@ mp.observe_property("chapter", "number", function(_, ch)
             if matches(c.title, INTRO) or (not has_real_op and matches(c.title, WEAK_INTRO)) then kind = "intro"
             elseif matches(c.title, OUTRO) and not matches(c.title, SCENE) then
                 -- ending: "Next episode" when there is one, otherwise "Skip ending"
-                local pos, n = mp.get_property_number("playlist-pos", 0), mp.get_property_number("playlist-count", 1)
-                kind = (pos + 1 < n) and "next" or "outro"
+                kind = has_next() and "next" or "outro"
                 -- a chapter after the credits that isn't a preview etc. = post-credits scene
                 local after = list[ch + 2]
                 if after and (matches(after.title, SCENE) or not matches(after.title, OUTRO)) then scene = after.time end
@@ -117,7 +148,7 @@ end)
 
 local function skip()
     local kind = mp.get_property_native("user-data/skip-kind")
-    if kind == "next" then mp.command("playlist-next") return end
+    if kind == "next" then play_next() return end
     if chapter_kind == "" and marker_kind ~= "" then -- found by audio matching
         if kind == "intro" and intro_end then mp.commandv("seek", intro_end, "absolute") return end
         if kind == "outro" then mp.commandv("seek", mp.get_property_number("duration", 0) - 0.5, "absolute") return end
@@ -127,7 +158,7 @@ local function skip()
     if ch + 1 < count then
         mp.set_property_number("chapter", ch + 1)
     else
-        mp.command("playlist-next")
+        play_next()
     end
 end
 
