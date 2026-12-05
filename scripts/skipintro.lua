@@ -31,32 +31,37 @@ local function has_next()
     return mp.get_property_number("playlist-pos", 0) + 1 < mp.get_property_number("playlist-count", 1)
 end
 
--- does this file have opening/ending chapters? then those are used, otherwise the intro/credits
--- found by comparing episodes' audio (skipdetect.lua -> user-data/skip-markers)
-local function has_skip_chapters()
+-- which parts have their own chapters? Those are used; whatever has no chapter (e.g. a file with
+-- only a "Credits" chapter: its opening) comes from comparing episodes' audio
+-- (skipdetect.lua -> user-data/skip-markers)
+local function chapter_parts()
+    local op, ed = false, false
     for _, c in ipairs(mp.get_property_native("chapter-list") or {}) do
-        if matches(c.title, INTRO) or matches(c.title, WEAK_INTRO) or matches(c.title, OUTRO) then return true end
+        if matches(c.title, INTRO) or matches(c.title, WEAK_INTRO) then op = true end
+        if matches(c.title, OUTRO) then ed = true end
     end
-    return false
+    return op, ed
 end
+local function has_skip_chapters() local op, ed = chapter_parts() return op or ed end
 
-local marker_kind, intro_end = "", nil
+local chapter_kind, marker_kind, intro_end = "", "", nil
+local function update() set_kind(chapter_kind ~= "" and chapter_kind or marker_kind) end
+
 mp.observe_property("time-pos", "number", function(_, t)
-    if not t or has_skip_chapters() then return end
+    if not t then return end
+    local op_ch, ed_ch = chapter_parts()
     local m = mp.get_property_native("user-data/skip-markers") or {}
     local dur = mp.get_property_number("duration")
     local kind = ""
-    if m.intro and t >= m.intro[1] and t < m.intro[2] - 2 then
+    if not op_ch and m.intro and t >= m.intro[1] and t < m.intro[2] - 2 then
         kind, intro_end = "intro", m.intro[2]
-    elseif m.credits and dur and t >= dur - m.credits and t < dur - 1 then
+    elseif not ed_ch and m.credits and dur and t >= dur - m.credits and t < dur - 1 then
         kind = has_next() and "next" or "outro"
     end
-    marker_kind = kind
-    set_kind(kind)
+    if kind ~= marker_kind then marker_kind = kind update() end
 end)
 
 mp.observe_property("chapter", "number", function(_, ch)
-    if not has_skip_chapters() then return end
     local kind = ""
     if ch and ch >= 0 then
         local list = mp.get_property_native("chapter-list") or {}
@@ -74,15 +79,19 @@ mp.observe_property("chapter", "number", function(_, ch)
     end
     -- the chapter names, in case they need checking:  mpv console (`) -> print-text ${chapter-list}
     mp.msg.info("chapter " .. tostring(ch) .. " -> " .. (kind == "" and "normal" or kind))
-    set_kind(kind)
+    chapter_kind = kind
+    update()
 end)
 
-mp.register_event("end-file", function() mp.set_property_native("user-data/skip-kind", "") end)
+mp.register_event("end-file", function()
+    chapter_kind, marker_kind = "", ""
+    mp.set_property_native("user-data/skip-kind", "")
+end)
 
 local function skip()
     local kind = mp.get_property_native("user-data/skip-kind")
     if kind == "next" then mp.command("playlist-next") return end
-    if marker_kind ~= "" and not has_skip_chapters() then -- found by audio matching
+    if chapter_kind == "" and marker_kind ~= "" then -- found by audio matching
         if kind == "intro" and intro_end then mp.commandv("seek", intro_end, "absolute") return end
         if kind == "outro" then mp.commandv("seek", mp.get_property_number("duration", 0) - 0.5, "absolute") return end
     end
