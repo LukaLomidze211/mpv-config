@@ -17,6 +17,12 @@ function SkipButton:init()
 		self:update_dimensions()
 		request_render()
 	end)
+	self.scene_mid = false
+	self:observe_mp_property('user-data/skip-scene-mid', 'native', function(_, value)
+		self.scene_mid = value == true
+		self:update_dimensions()
+		request_render()
+	end)
 	self:observe_mp_property('user-data/skip-scene', 'native', function(_, value)
 		self.scene = type(value) == 'number' and value or 0
 		self:update_dimensions()
@@ -27,7 +33,7 @@ end
 function SkipButton:label()
 	return ({intro = 'Skip Intro', outro = 'Skip Ending', next = 'Next Episode'})[self.kind] or 'Skip Intro'
 end
-local SCENE_LABEL = 'Post-Credits Scene'
+function SkipButton:scene_label() return self.scene_mid and 'Mid-Credits Scene' or 'Post-Credits Scene' end
 function SkipButton:has_scene() return self.scene > 0 and (self.kind == 'next' or self.kind == 'outro') end
 
 function SkipButton:pill_width(label)
@@ -40,7 +46,7 @@ function SkipButton:update_dimensions()
 	self.h = round(42 * s)
 	self.gap = round(12 * s)
 	self.main_w = self:pill_width(self:label())
-	self.scene_w = self:has_scene() and self:pill_width(SCENE_LABEL) or 0
+	self.scene_w = self:has_scene() and self:pill_width(self:scene_label()) or 0
 	local w = self.main_w + (self.scene_w > 0 and self.scene_w + self.gap or 0)
 	local margin = round(24 * s)
 	local bottom = Elements:v('controls', 'ay') or Elements:v('timeline', 'ay') or display.height
@@ -94,7 +100,7 @@ function SkipButton:render()
 	if self:has_scene() and self.scene_w > 0 then
 		local sc = {ax = main.ax - self.gap - self.scene_w, ay = ay, bx = main.ax - self.gap, by = by}
 		cursor:zone('primary_click', sc, function() mp.command('script-binding skipintro/scene') end)
-		pill(ass, sc.ax, ay, sc.bx, by, s, get_point_to_rectangle_proximity(cursor, sc) <= 0, 'movie', SCENE_LABEL, self.font_size)
+		pill(ass, sc.ax, ay, sc.bx, by, s, get_point_to_rectangle_proximity(cursor, sc) <= 0, 'movie', self:scene_label(), self.font_size)
 	end
 	return ass
 end

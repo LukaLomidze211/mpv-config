@@ -49,7 +49,7 @@ local function has_skip_chapters() local op, ed = chapter_parts() return op or e
 local chapter_kind, marker_kind, intro_end = "", "", nil
 -- post-credits scene (start time, 0 = none): a second button "Post-Credits Scene" next to
 -- "Next episode" while the credits run
-local chapter_scene, marker_scene = 0, 0
+local chapter_scene, marker_scene, marker_mid = 0, 0, false
 mp.set_property_native("user-data/skip-scene", 0)
 local function update()
     set_kind(chapter_kind ~= "" and chapter_kind or marker_kind)
@@ -62,13 +62,25 @@ mp.observe_property("time-pos", "number", function(_, t)
     local op_ch, ed_ch = chapter_parts()
     local m = mp.get_property_native("user-data/skip-markers") or {}
     local dur = mp.get_property_number("duration")
-    local kind, scene = "", 0
+    local kind, scene, mid = "", 0, false
     if not op_ch and m.intro and t >= m.intro[1] and t < m.intro[2] - 2 then
         kind, intro_end = "intro", m.intro[2]
     elseif not ed_ch and m.credits and dur and t >= dur - m.credits and t < dur - 1 then
         kind = has_next() and "next" or "outro"
-        if m.scene and t < dur - m.scene - 1 then scene = dur - m.scene end
+        -- scenes after the credits began ({starts, ends} in seconds before the end): offer the
+        -- next one; while one is playing, a movie shows no "Skip ending"
+        for _, sc in ipairs(m.scenes or {}) do
+            local from, to = dur - sc[1], dur - sc[2]
+            if t >= from and t < to then
+                if kind == "outro" then kind = "" end
+            elseif from > t + 1 and scene == 0 then
+                scene = from
+                -- a later scene still to come = this one is mid-credits
+                mid = (sc ~= m.scenes[#m.scenes]) and sc[2] > 20
+            end
+        end
     end
+    if mid ~= marker_mid then marker_mid = mid mp.set_property_native("user-data/skip-scene-mid", mid) end
     if kind ~= marker_kind or scene ~= marker_scene then marker_kind, marker_scene = kind, scene update() end
 end)
 

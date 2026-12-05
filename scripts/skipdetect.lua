@@ -266,9 +266,10 @@ local function publish(path)
     -- (a result found while comparing a neighbouring episode counts too)
     if m and (m.intro or m.credits or m.done) then
         -- post-credits scene: every comparison must agree that the ending stops well before the end
-        local scene = nil
-        if m.credits and m.cend and m.cend >= MIN_SCENE and m.cend < m.credits - 10 then scene = m.cend end
-        mp.set_property_native("user-data/skip-markers", { intro = m.intro, credits = m.credits, scene = scene })
+        -- scenes = { {starts, ends}, ... } in seconds before the end
+        local scenes = m.scenes
+        if not scenes and m.credits and m.cend and m.cend >= MIN_SCENE and m.cend < m.credits - 10 then scenes = { { m.cend, 0 } } end
+        mp.set_property_native("user-data/skip-markers", { intro = m.intro, credits = m.credits, scenes = scenes })
         msg.info(string.format("markers: intro %s, credits %s s before the end",
             m.intro and string.format("%.1f-%.1f", m.intro[1], m.intro[2]) or "none", m.credits and string.format("%.1f", m.credits) or "none"))
     else
@@ -412,8 +413,100 @@ local function refine_credits(path, secs, done)
         end)
 end
 
+---------------------------------------------------------------- movies: credits + mid/post-credits scenes
+-- A movie has no other episodes to compare with, so only the picture is used: the last 15 minutes
+-- (keyframes, tiny greyscale = light work), credits = long stretches of white text on black, and
+-- normal picture for 15+ s after the credits began = a mid- or post-credits scene.
+local MOVIE_LEN = 900
+local MOVIE_V = 1
+local function movie_scan(path, done)
+    ensure_dir()
+    local raw = utils.join_path(DIR, "tmp-movie.raw")
+    os.remove(raw)
+    local args = { MPV, "--no-config", "--msg-level=all=error", "--start=-" .. MOVIE_LEN, "--no-audio", "--sid=no",
+        "--vd-lavc-skipframe=nonkey", "--hwdec=no", "--vf=fps=1,scale=" .. FW .. ":" .. FH .. ",format=gray",
+        "--o=" .. raw, "--of=rawvideo", "--ovc=rawvideo", "--", path }
+    mp.command_native_async({ name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true, args = args },
+        function()
+            local f = io.open(raw, "rb")
+            local data = f and f:read("*a") or ""
+            if f then f:close() end
+            os.remove(raw)
+            local n = math.floor(#data / FRAME)
+            if n < 120 then done(nil) return end
+            local credit = {}
+            for i = 1, n do
+                local black = 0
+                for b = (i - 1) * FRAME + 1, i * FRAME do if data:byte(b) <= 24 then black = black + 1 end end
+                credit[i] = black / FRAME >= 0.65
+            end
+            -- short non-credit moments inside the credits (a logo, a fade) still count as credits
+            local i = 1
+            while i <= n do
+                if not credit[i] then
+                    local j = i
+                    while j + 1 <= n and not credit[j + 1] do j = j + 1 end
+                    if i > 1 and j < n and j - i + 1 <= 6 then for k = i, j do credit[k] = true end end
+                    i = j + 1
+                else i = i + 1 end
+            end
+            -- runs of credits / picture
+            local runs, i0 = {}, 1
+            for k = 2, n + 1 do
+                if k > n or credit[k] ~= credit[i0] then
+                    runs[#runs + 1] = { c = credit[i0], from = i0, to = k - 1 }
+                    i0 = k
+                end
+            end
+            -- the credits begin with the first long (45 s+) credits run
+            local first
+            for r, run in ipairs(runs) do
+                if run.c and run.to - run.from + 1 >= 45 then first = r break end
+            end
+            if not first then done(nil) return end
+            local credits = n - runs[first].from + 1 -- seconds before the end
+            local scenes = {}
+            for r = first + 1, #runs do
+                local run = runs[r]
+                local len = run.to - run.from + 1
+                local at_end = run.to == n
+                -- (at the very end, short = a studio logo / end card, not a scene)
+                if not run.c and len >= (at_end and 20 or 15) then
+                    scenes[#scenes + 1] = { n - run.from + 1, n - run.to }
+                end
+            end
+            done(credits, scenes)
+        end)
+end
+
 local busy, current_path = false, nil
 local analyse, continue_current -- (defined below)
+
+local refine_credits_fn -- (set below)
+local function check_movie(path)
+    local m = markers[path] or {}
+    if m.movie_v == MOVIE_V then return false end
+    local dur = mp.get_property_number("duration", 0)
+    if dur < 45 * 60 then return false end -- (a clip, not a movie)
+    busy = true
+    msg.info("movie: looking for the credits and any mid/post-credits scenes...")
+    movie_scan(path, function(credits, scenes)
+        local function finish(secs)
+            m = markers[path] or {}
+            m.movie_v, m.done, m.dark_checked, m.dark_v = MOVIE_V, true, true, DARK_V
+            m.credits = secs
+            m.scenes = (scenes and #scenes > 0) and scenes or nil
+            markers[path] = m
+            write_json(STORE, markers)
+            msg.info(string.format("movie: credits %s, %d scene(s) after them", secs and (math.floor(secs) .. " s before the end") or "none", scenes and #scenes or 0))
+            busy = false
+            if current_path == path then publish(path) end
+        end
+        if credits then refine_credits_fn(path, credits, finish) else finish(nil) end
+    end)
+    return true
+end
+refine_credits_fn = refine_credits
 -- fallback for the credits, after the audio comparison found none
 local function check_picture(path)
     local m = markers[path] or {}
@@ -452,7 +545,11 @@ continue_current = function()
     local path = current_path
     if busy or not path then return end
     local m = markers[path]
-    if not (m and m.done) then analyse(path) return end
+    if not (m and m.done) then
+        if #neighbours(path) > 0 then analyse(path) return end
+        if check_movie(path) then return end
+        return
+    end
     if check_picture(path) then return end
     local nxt = next_unanalysed(path)
     if nxt then msg.info("preparing the next episode...") analyse(nxt) end
