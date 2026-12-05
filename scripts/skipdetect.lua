@@ -2,7 +2,7 @@
 -- and Plex do it: the opening song and the ending song sound the same in every episode, so the
 -- parts where the audio of two episodes matches are the intro and the credits.
 --
--- How: for the episode you open and its neighbours in the folder, mpv pulls out the first 7 and
+-- How: for the episode you open and its neighbours in the folder, mpv pulls out the first 20 and
 -- the last 5 minutes of audio, `fpcalc` (Chromaprint, ~2 MB, in ~~/bin) turns that into an audio
 -- fingerprint, and the fingerprints are compared. Everything runs in the background (this script
 -- has its own thread) and is saved, so each episode is only analysed once.
@@ -21,7 +21,7 @@ local MIN_CREDITS = 20
 local STEP = 4096 / 11025 / 3  -- seconds per fingerprint value (Chromaprint: 11025 Hz, frames overlap 2/3)
 local MAX_BITS = 6      -- two moments count as "the same sound" when at most 6 of 32 bits differ
 local GAP = 12          -- short differences (up to ~1.5 s) inside a matching stretch are allowed
-local VERSION = 3       -- bump to throw away saved results after changing the method
+local VERSION = 4       -- bump to throw away saved results after changing the method
 
 local VIDEO_EXT = {}
 for e in ("mkv mp4 avi webm mov m4v wmv flv ts m2ts mpg mpeg"):gmatch("%S+") do VIDEO_EXT[e] = true end
@@ -45,7 +45,7 @@ end
 ---------------------------------------------------------------- matching
 -- Finds the longest stretch where fingerprints a and b sound the same.
 -- Returns a_from, a_to, b_from, b_to (indexes, 1-based) or nil.
-local function best_match(a, b, min_items)
+local function best_match(a, b, min_items, max_items)
     -- 1) which time shifts line the two up? vote with exactly equal values (fast)
     local where = {}
     for j, v in ipairs(b) do
@@ -70,7 +70,7 @@ local function best_match(a, b, min_items)
         local function close()
             if run_start and last_ok then
                 local len = last_ok - run_start + 1
-                if len >= min_items and (not best or len > best[5]) then
+                if len >= min_items and (not max_items or len <= max_items) and (not best or len > best[5]) then
                     best = { run_start, last_ok, run_start - s, last_ok - s, len }
                 end
             end
@@ -104,7 +104,7 @@ local function compare(A, B)
             for i = 1, math.floor(#fp / 2) do out[i] = fp[i] end
             return out
         end
-        local a1, a2, b1, b2 = best_match(head(A.start), head(B.start), math.floor(MIN_INTRO / STEP))
+        local a1, a2, b1, b2 = best_match(head(A.start), head(B.start), math.floor(MIN_INTRO / STEP), math.floor(MAX_INTRO / STEP))
         if a1 then
             local la = (a2 - a1 + 1) * STEP
             if la <= MAX_INTRO then
@@ -183,7 +183,7 @@ local function fingerprint(path, region, done)
     local saved = read_json(cache)
     if saved and saved.fp then done(saved.fp, saved.len) return end
     ensure_dir()
-    local wav = utils.join_path(DIR, "tmp-" .. region .. ".wav")
+    local wav = utils.join_path(DIR, "tmp-" .. file_key(path) .. "-" .. region .. ".wav")
     local args = { MPV, "--no-config", "--msg-level=all=error", "--no-video", "--sid=no", "--audio-display=no",
         "--ao=pcm", "--ao-pcm-file=" .. wav, "--ao-pcm-waveheader=yes",
         "--audio-samplerate=11025", "--audio-channels=mono", "--audio-format=s16" }
@@ -256,10 +256,29 @@ local function publish(path)
     end
 end
 
+-- several comparisons can each give an intro: prefer one that two comparisons agree on (the
+-- opening is in every episode; a recap only matches the episode it recaps), else the longest
+local function pick_intro(list)
+    local best, best_score = nil, -1
+    for i, a in pairs(list) do
+        local agree = 0
+        for j, b in pairs(list) do
+            if i ~= j and math.min(a[2], b[2]) - math.max(a[1], b[1]) > 10 then agree = agree + 1 end
+        end
+        local score = agree * 1000 + (a[2] - a[1])
+        if score > best_score then best, best_score = a, score end
+    end
+    return best
+end
+
 -- keep the better (longer) result when an episode was compared more than once
-local function merge(path, r)
+local function merge(path, r, other)
     local m = markers[path] or {}
-    if r.intro and (not m.intro or (r.intro[2] - r.intro[1]) > (m.intro[2] - m.intro[1])) then m.intro = r.intro end
+    if r.intro then
+        m.intro_c = m.intro_c or {}
+        m.intro_c[select(2, utils.split_path(other))] = r.intro -- (one per compared episode)
+        m.intro = pick_intro(m.intro_c)
+    end
     if r.credits and (not m.credits or r.credits > m.credits) then m.credits = r.credits end
     markers[path] = m
 end
@@ -398,14 +417,36 @@ local function check_picture(path)
     return true
 end
 
+-- the next episode after `path` that hasn't been analysed yet (analysed in the background so
+-- its buttons are ready the moment it starts)
+local function next_unanalysed(path)
+    local nb = neighbours(path)
+    local nxt = nb[1]
+    if nxt and natural_less(path, nxt) and not (markers[nxt] and markers[nxt].done) then return nxt end
+end
+
 -- after a job: if the episode now playing still needs work (e.g. you switched episodes while
 -- another one was being analysed), do it now
 continue_current = function()
     local path = current_path
     if busy or not path then return end
     local m = markers[path]
-    if not (m and m.done) then analyse(path)
-    else check_picture(path) end
+    if not (m and m.done) then analyse(path) return end
+    if check_picture(path) then return end
+    local nxt = next_unanalysed(path)
+    if nxt then msg.info("preparing the next episode...") analyse(nxt) end
+end
+
+-- runs fn(path, region, cb) for every path at the same time; done(results) when all finished
+local function all_parallel(paths, region, done)
+    local left, out = #paths, {}
+    for k, p in ipairs(paths) do
+        fingerprint(p, region, function(fp, len)
+            out[k] = { fp = fp, len = len }
+            left = left - 1
+            if left == 0 then done(out) end
+        end)
+    end
 end
 
 analyse = function(path)
@@ -413,35 +454,50 @@ analyse = function(path)
     local others = neighbours(path)
     if #others == 0 then return end
     busy = true
+    local paths = { path }
+    for _, o in ipairs(others) do paths[#paths + 1] = o end
     msg.info("looking for the intro and credits (compares with " .. #others .. " other episodes)...")
-    both_regions(path, function(A)
-        if not A.start and not A["end"] then -- couldn't read the audio / no fpcalc: try again next time
-            busy = false
-            if current_path ~= path then continue_current() end
-            return
+    local m0 = markers[path] or {}
+    m0.intro_c = nil -- (recomputed below)
+    markers[path] = m0
+    -- 1) openings: all episodes' audio at once, then compare; the button can show right away
+    all_parallel(paths, "start", function(S)
+        if S[1].fp then
+            for k = 2, #paths do
+                if S[k].fp then
+                    local ra, rb = compare({ start = S[1].fp }, { start = S[k].fp })
+                    merge(path, ra, paths[k])
+                    merge(paths[k], rb, path)
+                end
+            end
+            if current_path == path then publish(path) end
         end
-        local i = 0
-        local function next_one()
-            i = i + 1
-            if i > #others then
-                local m = markers[path] or {}
-                m.done = true
-                markers[path] = m
-                write_json(STORE, markers)
+        -- 2) end credits
+        all_parallel(paths, "end", function(E)
+            if not S[1].fp and not E[1].fp then -- couldn't read the audio / no fpcalc: try again next time
                 busy = false
-                if current_path == path then publish(path) end
-                if current_path == path then check_picture(path) else continue_current() end
+                if current_path ~= path then continue_current() end
                 return
             end
-            both_regions(others[i], function(B)
-                local ra, rb = compare(A, B)
-                merge(path, ra)
-                -- the neighbour gets its result too (marked done once it's been compared itself)
-                merge(others[i], rb)
-                next_one()
-            end)
-        end
-        next_one()
+            if E[1].fp then
+                for k = 2, #paths do
+                    if E[k].fp then
+                        local ra, rb = compare({ ["end"] = E[1].fp, end_len = E[1].len }, { ["end"] = E[k].fp, end_len = E[k].len })
+                        merge(path, ra, paths[k])
+                        merge(paths[k], rb, path)
+                    end
+                end
+            end
+            local m = markers[path] or {}
+            m.done = true
+            markers[path] = m
+            write_json(STORE, markers)
+            busy = false
+            if current_path == path then publish(path) end
+            if current_path == path then
+                if not check_picture(path) then continue_current() end
+            else continue_current() end
+        end)
     end)
 end
 
