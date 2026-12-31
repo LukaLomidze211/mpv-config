@@ -276,6 +276,79 @@ do
     local f = io.open(CACHE, "r")
     if f then tcache = utils.parse_json(f:read("*a") or "") or {} f:close() end
 end
+---------------------------------------------------------------- episode lengths
+-- Read from each video file once (a hidden mpv opens it, reads its length, closes it - one at a
+-- time, in the background) and remembered in ~~/cache/ep-durations.json, keyed by file + size.
+local DUR_FILE = mp.command_native({ "expand-path", "~~/cache/ep-durations.json" })
+local durs = {}
+do
+    local f = io.open(DUR_FILE, "r")
+    if f then local d = utils.parse_json(f:read("*a") or "") f:close() if type(d) == "table" then durs = d end end
+end
+local dur_queue, dur_busy, dur_dirty = {}, false, false
+local redraw = function() end -- (set further down)
+local function dur_key(path)
+    local fi = utils.file_info(path)
+    return fi and (norm(path) .. "|" .. fi.size) or nil
+end
+local function dur_next()
+    if dur_busy then return end
+    local path = table.remove(dur_queue, 1)
+    if not path then
+        if dur_dirty then
+            dur_dirty = false
+            local f = io.open(DUR_FILE, "w")
+            if not f then -- (no cache folder yet)
+                local dir = DUR_FILE:match("^(.*)[/\\]")
+                mp.command_native({ name = "subprocess", playback_only = false,
+                    args = package.config:sub(1, 1) == "\\" and { "cmd", "/c", "mkdir", (dir:gsub("/", "\\")) } or { "mkdir", "-p", dir } })
+                f = io.open(DUR_FILE, "w")
+            end
+            if f then f:write((utils.format_json(durs))) f:close() end
+        end
+        return
+    end
+    local key = dur_key(path)
+    if not key or durs[key] then dur_next() return end
+    dur_busy = true
+    mp.command_native_async({ name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
+        args = { "mpv", "--no-config", "--idle=no", "--vo=null", "--ao=null", "--vid=no", "--sid=no", "--frames=1",
+            "--length=1", "--term-status-msg=", "--term-playing-msg=DUR=${=duration}", "--", path } },
+        function(ok, res)
+            dur_busy = false
+            local d = ok and res and res.stdout and tonumber(res.stdout:match("DUR=([%d%.]+)"))
+            durs[key] = d and d > 0 and math.floor(d + 0.5) or -1 -- (-1: couldn't read it, don't try again)
+            dur_dirty = true
+            if redraw then redraw() end
+            dur_next()
+        end)
+end
+local function ep_length(path)
+    local key = dur_key(path)
+    if not key then return nil end
+    local d = durs[key]
+    if d == nil then
+        for _, q in ipairs(dur_queue) do if q == path then return nil end end
+        dur_queue[#dur_queue + 1] = path
+        mp.add_timeout(0, dur_next)
+        return nil
+    end
+    return d > 0 and d or nil
+end
+local function fmt_len(d)
+    local m = math.floor(d / 60 + 0.5)
+    if m < 60 then return m .. "m" end
+    return string.format("%dh %02dm", math.floor(m / 60), m % 60)
+end
+-- the one that's playing: mpv already knows
+mp.observe_property("duration", "number", function(_, d)
+    local p = mp.get_property("path")
+    if d and d > 0 and p and not p:match("^%a+://") then
+        local key = dur_key(p)
+        if key and durs[key] ~= math.floor(d + 0.5) then durs[key] = math.floor(d + 0.5) dur_dirty = true end
+    end
+end)
+
 local function save_cache()
     local f = io.open(CACHE, "w")
     if f then f:write(utils.format_json(tcache)) f:close() end
@@ -292,7 +365,6 @@ local function get(path, cb)
 end
 local function urlenc(s) return (s:gsub("[^%w%-%._~ ]", function(c) return string.format("%%%02X", c:byte()) end):gsub(" ", "%%20")) end
 
-local redraw = function() end
 -- seasons: { [n] = { count, aired, first } }, episodes: { [n] = { [e] = { title, first } } }
 local function trakt_show(key, title)
     local c = tcache[key]
@@ -582,6 +654,9 @@ local function build()
             local cur = r.path and norm(r.path) == norm(show.cur.path)
             local right
             if cur then right = "Playing"
+            elseif r.path then
+                local d = ep_length(r.path)
+                right = d and fmt_len(d) or nil
             elseif not r.path then
                 if r.first and r.first > now then
                     local t = os.date("*t", r.first)
@@ -778,7 +853,7 @@ local function draw()
     ui.data = table.concat(o, "\n")
     ui:update()
 end
-redraw = function() if open then draw() end end
+redraw = function() if open then draw() end end -- (also used by the episode lengths above)
 
 local function inside(r, x, y) return r and x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] end
 local function hit(x, y)
