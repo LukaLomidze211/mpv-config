@@ -1406,10 +1406,14 @@ function Menu:render()
 		local blur_action_index = self.mouse_nav and menu.action_index ~= nil
 
 		-- Background
+		-- custom: same look as the title card / Settings - see-through dark box, outline in the
+		-- player colour
 		ass:rect(bg_rect.ax, bg_rect.ay, bg_rect.bx, bg_rect.by, {
-			color = bg,
-			opacity = menu_opacity * config.opacity.menu,
-			radius = state.radius > 0 and math.min(state.radius + self.padding, state.radius * 3) or 0,
+			color = '000000',
+			radius = round(12 * state.scale),
+			border = math.max(1.5, 1.6 * state.scale),
+			border_color = fg,
+			opacity = {primary = menu_opacity * 0.5, border = menu_opacity * 0.75},
 		})
 
 		if is_parent then

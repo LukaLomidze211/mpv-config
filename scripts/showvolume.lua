@@ -5,6 +5,7 @@
 -- Scope (Settings panel): "This show" (default) = per folder, "All videos" = one shared set for everything.
 -- (file name kept as showvolume.lua; saved in ~~/show-volume.json)
 local utils = require "mp.utils"
+do local m = require "mp.utils" local fj = m.format_json m.format_json = function(v) return (fj(v)) end end -- (one result on every mpv version)
 local store = mp.command_native({"expand-path", "~~/show-volume.json"})
 
 local function load()

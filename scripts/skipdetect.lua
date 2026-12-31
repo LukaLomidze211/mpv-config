@@ -1,3 +1,8 @@
+-- custom: TURNED OFF (audio matching gave "Skip intro" buttons where there was no intro).
+-- Skip buttons now come only from chapters named Intro/Opening/Credits in the file itself.
+-- To turn it back on, delete the next line.
+do return end
+
 -- Finds the opening and the ending credits of episodes that have no chapters, the way Jellyfin
 -- and Plex do it: the opening song and the ending song sound the same in every episode, so the
 -- parts where the audio of two episodes matches are the intro and the credits.
@@ -12,6 +17,7 @@
 -- no opening/ending chapters - chapters are used when they exist).
 
 local utils = require "mp.utils"
+do local m = require "mp.utils" local fj = m.format_json m.format_json = function(v) return (fj(v)) end end -- (one result on every mpv version)
 local msg = require "mp.msg"
 
 local INTRO_LEN = 1200  -- seconds from the start searched for the opening (some shows have a cold open of 10+ min)
@@ -22,7 +28,7 @@ local MIN_SCENE = 20    -- seconds left after the ending song that count as a po
 local STEP = 4096 / 11025 / 3  -- seconds per fingerprint value (Chromaprint: 11025 Hz, frames overlap 2/3)
 local MAX_BITS = 6      -- two moments count as "the same sound" when at most 6 of 32 bits differ
 local GAP = 12          -- short differences (up to ~1.5 s) inside a matching stretch are allowed
-local VERSION = 5       -- bump to throw away saved results after changing the method
+local VERSION = 6       -- bump to throw away saved results after changing the method
 
 local VIDEO_EXT = {}
 for e in ("mkv mp4 avi webm mov m4v wmv flv ts m2ts mpg mpeg"):gmatch("%S+") do VIDEO_EXT[e] = true end
@@ -305,8 +311,11 @@ local function pick_intro(list)
         for j, b in pairs(list) do
             if i ~= j and math.min(a[2], b[2]) - math.max(a[1], b[1]) > 10 then agree = agree + 1 end
         end
+        -- a short match found with only one other episode is usually a repeated music cue or
+        -- sound, not an opening: it needs a second episode to agree, or to be 30 s+ long
+        local ok = agree > 0 or (a[2] - a[1]) >= 30
         local score = agree * 1000 + (a[2] - a[1])
-        if score > best_score then best, best_score = a, score end
+        if ok and score > best_score then best, best_score = a, score end
     end
     return best
 end
@@ -437,7 +446,7 @@ end
 -- (keyframes, tiny greyscale = light work), credits = long stretches of white text on black, and
 -- normal picture for 15+ s after the credits began = a mid- or post-credits scene.
 local MOVIE_LEN = 900
-local MOVIE_V = 1
+local MOVIE_V = 2
 local function movie_scan(path, done)
     ensure_dir()
     local raw = utils.join_path(DIR, "tmp-movie.raw")
@@ -453,11 +462,21 @@ local function movie_scan(path, done)
             os.remove(raw)
             local n = math.floor(#data / FRAME)
             if n < 120 then done(nil) return end
+            -- a credits frame = text on a plain background: black, or any single colour (some
+            -- movies have bright/coloured credit cards) - most of the picture is one shade. A real
+            -- scene has a spread of shades.
             local credit = {}
             for i = 1, n do
-                local black = 0
-                for b = (i - 1) * FRAME + 1, i * FRAME do if data:byte(b) <= 24 then black = black + 1 end end
-                credit[i] = black / FRAME >= 0.65
+                local black, bins = 0, {}
+                for b = (i - 1) * FRAME + 1, i * FRAME do
+                    local v = data:byte(b)
+                    if v <= 24 then black = black + 1 end
+                    local k = math.floor(v / 16)
+                    bins[k] = (bins[k] or 0) + 1
+                end
+                local top = 0
+                for _, c in pairs(bins) do if c > top then top = c end end
+                credit[i] = black / FRAME >= 0.65 or top / FRAME >= 0.6
             end
             -- short non-credit moments inside the credits (a logo, a fade) still count as credits
             local i = 1
@@ -647,6 +666,12 @@ mp.register_event("file-loaded", function()
         path = utils.join_path(mp.get_property("working-directory", ""), path)
     end
     current_path = path
+    -- a movie checked by an older version of the check: forget that result and check it again
+    local m = markers[path]
+    if m and m.movie_v and m.movie_v ~= MOVIE_V then
+        markers[path] = nil
+        write_json(STORE, markers)
+    end
     publish(path) -- whatever is known already
     -- wait a moment so starting the video isn't slowed down (if something is still being
     -- analysed, this episode is done right after it)

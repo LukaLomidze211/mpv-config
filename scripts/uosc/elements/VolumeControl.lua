@@ -1,6 +1,6 @@
--- custom: speaker button for the control bar. Hovering it makes the button stretch to the
--- right and a volume line slides out of it (short animation). Leaving shrinks it back.
---   click icon = mute, click/drag line = set volume, mouse wheel = +/- volume
+-- custom: speaker button for the control bar. Hovering it pops a vertical volume slider up above
+-- the button (short fade + slide, like the hover cards of the other buttons); leaving hides it.
+--   click icon = mute, click/drag the slider = set volume, mouse wheel = +/- volume
 local Element = require('elements/Element')
 
 ---@class VolumeControl : Element
@@ -23,12 +23,7 @@ end
 
 local function ease(p) return 1 - (1 - p) ^ 3 end
 
-function VolumeControl:apply_width()
-	if not self.control then return end
-	self.control.ratio = 1 + ((self.expanded_ratio or 5) - 1) * ease(self.progress)
-	Elements:maybe('controls', 'update_dimensions')
-	request_render()
-end
+function VolumeControl:apply_width() request_render() end -- the button keeps its size; only the pop-up moves
 
 function VolumeControl:animate()
 	local step = (1 / 60) / ANIM_TIME
@@ -44,7 +39,9 @@ function VolumeControl:set_expanded(value)
 end
 
 function VolumeControl:is_cursor_inside()
-	return cursor.x >= self.ax and cursor.x <= self.bx and cursor.y >= self.ay and cursor.y <= self.by
+	if cursor.x >= self.ax and cursor.x <= self.bx and cursor.y >= self.ay and cursor.y <= self.by then return true end
+	local p = self.popup
+	return self.progress > 0 and p ~= nil and cursor.x >= p.ax and cursor.x <= p.bx and cursor.y >= p.ay and cursor.y <= self.ay
 end
 
 function VolumeControl:set_volume(volume)
@@ -55,8 +52,8 @@ end
 
 function VolumeControl:set_from_cursor()
 	local t = self.track
-	if t.bx <= t.ax then return end
-	self:set_volume(clamp(0, (cursor.x - t.ax) / (t.bx - t.ax), 1) * state.volume_max)
+	if t.by <= t.ay then return end
+	self:set_volume(clamp(0, (t.by - cursor.y) / (t.by - t.ay), 1) * state.volume_max)
 end
 
 function VolumeControl:on_global_mouse_move()
@@ -79,105 +76,109 @@ function VolumeControl:render()
 	if visibility <= 0 or not state.volume then return end
 	local ass = assdraw.ass_new()
 	local height = self.by - self.ay
-	local cy = (self.ay + self.by) / 2
+	local width = self.bx - self.ax
+	local cx, cy = (self.ax + self.bx) / 2, (self.ay + self.by) / 2
 	local hover = self:is_cursor_inside() or self.pressed
 
-	-- dark square like the other buttons (stretches with the opened line)
+	-- dark square like the other buttons
 	if config.opacity.controls > 0 then
 		ass:rect(self.ax, self.ay, self.bx, self.by, {
 			color = bg, radius = state.radius, opacity = config.opacity.controls * visibility,
 		})
 	end
-	-- lighter while the mouse is on it
 	if hover then
-		ass:rect(self.ax, self.ay, self.bx, self.by, {
-			color = fg, radius = state.radius, opacity = 0.2 * visibility,
-		})
+		ass:rect(self.ax, self.ay, self.bx, self.by, {color = fg, radius = state.radius, opacity = 0.2 * visibility})
 	end
 
-
 	-- speaker icon (click = mute)
-	local icon_rect = {ax = self.ax, ay = self.ay, bx = self.ax + height, by = self.by}
-	cursor:zone('primary_click', icon_rect, function() mp.commandv('cycle', 'mute') end)
+	cursor:zone('primary_click', self, function() mp.commandv('cycle', 'mute') end)
 	cursor:zone('wheel_up', self, function() self:set_volume(state.volume + options.volume_step) end)
 	cursor:zone('wheel_down', self, function() self:set_volume(state.volume - options.volume_step) end)
 	local icon = 'volume_up'
 	if state.mute then icon = 'volume_off'
 	elseif state.volume <= 0 then icon = 'volume_mute'
 	elseif state.volume <= 60 then icon = 'volume_down' end
-	ass:icon(self.ax + height / 2, cy, height * 0.8, icon, {
+	ass:icon(cx, cy, height * 0.8, icon, {
 		color = fg, border = options.text_border * state.scale, border_color = bg, opacity = visibility,
 	})
-	if self.progress <= 0 then return ass end
+	if self.progress <= 0 then self.popup = nil return ass end
 
-	-- volume line: laid out at its full (open) length, revealed as the button stretches
-	local full_width = height * (self.expanded_ratio or 5.5)
-	local pad = round(height * 0.3)
-	local num_size = round(height * 0.5 * options.font_scale) -- same size as the time text
-	local num_w = text_width('100%', {size = num_size}) -- fixed slot so the line doesn't jump
-	local num_gap = round(height * 0.35) -- space between line and number
-	local t = {ax = self.ax + height, ay = self.ay, bx = self.ax + full_width - pad - num_w - num_gap, by = self.by}
+	-- pop-up above the button: number on top, vertical line below it
+	local e = ease(self.progress)
+	local alpha = visibility * e
+	local pw = round(width * 1.15)
+	local ph = round(height * 4.6)
+	local gap = round(6 * state.scale)
+	local slide = round((1 - e) * 10 * state.scale) -- rises into place while fading in
+	local p = {ax = round(cx - pw / 2), bx = round(cx + pw / 2), ay = self.ay - gap - ph + slide, by = self.ay - gap + slide}
+	self.popup = {ax = p.ax, bx = p.bx, ay = p.ay, by = self.ay}
+	ass:rect(p.ax, p.ay, p.bx, p.by, {
+		color = bg, radius = state.radius * 1.5, opacity = {primary = 0.82 * alpha, border = 0.18 * alpha},
+		border = math.max(1, round(state.scale)), border_color = fg,
+	})
+	local num_size = round(height * 0.42 * options.font_scale)
+	local top_pad = round(num_size * 1.45)
+	local pad = round(height * 0.35)
+	local t = {ax = cx, bx = cx, ay = p.ay + top_pad + pad * 0.6, by = p.by - pad}
 	self.track = t
-	local clip = string.format('\\clip(%d,%d,%d,%d)', self.ax + height - 2, self.ay, self.bx - pad * 0.5, self.by)
-	local alpha = visibility * ease(self.progress)
+	local zone = {ax = p.ax, ay = p.ay, bx = p.bx, by = p.by}
+	cursor:zone('wheel_up', zone, function() self:set_volume(state.volume + options.volume_step) end)
+	cursor:zone('wheel_down', zone, function() self:set_volume(state.volume - options.volume_step) end)
 	if self.progress >= 1 then
-		cursor:zone('primary_down', {ax = t.ax - 4, ay = t.ay, bx = t.bx + 4, by = t.by}, function()
+		cursor:zone('primary_down', zone, function()
 			self.pressed = true
 			self:set_from_cursor()
 			cursor:once('primary_up', function() self.pressed = false end)
 		end)
 	end
 
-	local th = math.max(2, round(3 * state.scale))
+	local th = math.max(3, round(4 * state.scale))
 	local level = clamp(0, state.volume / state.volume_max, 1)
-	local vx = t.ax + (t.bx - t.ax) * level
-	local color = state.mute and '888888' or fg
-	local ol = math.max(1, round(state.scale)) -- dark outline, same as the seek line
-	ass:rect(t.ax - ol, cy - th / 2 - ol, t.bx + ol, cy + th / 2 + ol, {color = '000000', opacity = 0.7 * alpha, clip = clip})
-	ass:rect(t.ax, cy - th / 2, t.bx, cy + th / 2, {color = 'FFFFFF', opacity = 0.35 * alpha, clip = clip})
-	-- filled part: soft glow + gradient from soft grey (quiet) to white (loud), like the seek bar
-	if vx - t.ax > 1 then
+	local vy = t.by - (t.by - t.ay) * level
+	local ol = math.max(1, round(state.scale))
+	-- track
+	ass:rect(cx - th / 2 - ol, t.ay - ol, cx + th / 2 + ol, t.by + ol, {color = '000000', opacity = 0.7 * alpha, radius = th / 2 + ol})
+	ass:rect(cx - th / 2, t.ay, cx + th / 2, t.by, {color = 'FFFFFF', opacity = 0.3 * alpha, radius = th / 2})
+	-- filled part: darker shade at the bottom (quiet) to the full colour at the top (loud), soft glow
+	if t.by - vy > 1 then
 		ass:new_event()
-		ass:append(string.format('{\\pos(0,0)\\rDefault\\an7\\bord0\\blur%d\\1c&H%s&%s}',
-			math.max(2, round(4 * state.scale)), fg, clip))
+		ass:append(string.format('{\\pos(0,0)\\rDefault\\an7\\bord0\\blur%d\\1c&H%s&}', math.max(2, round(4 * state.scale)), fg))
 		ass:opacity(0.35 * alpha)
 		ass:draw_start()
-		ass:rect_cw(t.ax, cy - th / 2, vx, cy + th / 2)
+		ass:rect_cw(cx - th / 2, vy, cx + th / 2, t.by)
 		ass:draw_stop()
 		local slices = 16
-		local seg = (vx - t.ax) / slices
+		local seg = (t.by - vy) / slices
 		for i = 0, slices - 1 do
-			-- darker shade of the player colour (quiet) to the full colour (loud)
 			local m = 0.66 + 0.34 * (i + 1) / slices
 			local hex = ''
 			for k = 1, 5, 2 do hex = hex .. string.format('%02X', math.floor(tonumber(fg:sub(k, k + 1), 16) * m)) end
 			if state.mute then hex = '888888' end
-			-- whole-pixel bands that touch exactly (no overlap = no seams)
-			local x1 = i == 0 and math.floor(t.ax - 2) or math.floor(t.ax + seg * i + 0.5)
-			local x2 = math.floor(t.ax + seg * (i + 1) + 0.5)
-			x1 = math.max(x1, math.floor(self.ax + height - 2))
-			x2 = math.min(x2, math.ceil(self.bx - pad * 0.5))
-			if x2 > x1 then
-				ass:rect(t.ax, cy - th / 2, vx, cy + th / 2, {
+			local y2 = i == 0 and math.ceil(t.by + 2) or math.floor(t.by - seg * i + 0.5)
+			local y1 = math.floor(t.by - seg * (i + 1) + 0.5)
+			if y2 > y1 then
+				ass:rect(cx - th / 2, vy, cx + th / 2, t.by, {
 					color = hex, opacity = alpha, radius = th / 2,
-					clip = string.format('\\clip(%d,%d,%d,%d)', x1, math.floor(self.ay), x2, math.ceil(self.by)),
+					clip = string.format('\\clip(%d,%d,%d,%d)', p.ax, y1, p.bx, y2),
 				})
 			end
 		end
 	end
 	if state.volume_max > 100 then -- mark at 100
-		local x100 = t.ax + (t.bx - t.ax) * (100 / state.volume_max)
+		local y100 = t.by - (t.by - t.ay) * (100 / state.volume_max)
 		local boosted = state.volume > 100 and not state.mute
-		ass:rect(x100 - 1, cy - th * 2, x100 + 1, cy + th * 2, {
-			color = fg, opacity = (boosted and 1 or 0.5) * alpha, clip = clip, border = ol, border_color = '000000',
+		ass:rect(cx - th * 2, y100 - 1, cx + th * 2, y100 + 1, {
+			color = fg, opacity = (boosted and 1 or 0.5) * alpha, border = ol, border_color = '000000',
 		})
 	end
-	ass:txt(self.ax + full_width - pad - num_w / 2, cy, 5, round(state.volume) .. '%', {
-		size = num_size, color = fg, opacity = alpha, clip = clip,
+	-- number on top
+	ass:txt(cx, p.ay + top_pad / 2 + pad * 0.3, 5, round(state.volume), {
+		size = num_size, color = fg, opacity = alpha, bold = true,
 		border = options.text_border * state.scale, border_color = bg,
 	})
-	ass:circle(vx, cy, math.max(th * 1.8, 4) * (self.pressed and 1.3 or 1), {
-		color = color, opacity = alpha, clip = clip, border = ol, border_color = '000000',
+	-- knob
+	ass:circle(cx, vy, math.max(th * 1.6, 5) * (self.pressed and 1.25 or 1), {
+		color = state.mute and '888888' or fg, opacity = alpha, border = ol, border_color = '000000',
 	})
 	return ass
 end

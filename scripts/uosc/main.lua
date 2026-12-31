@@ -736,9 +736,20 @@ end)
 mp.observe_property('display-hidpi-scale', 'native', create_state_setter('hidpi_scale', update_display_dimensions))
 mp.observe_property('cache', 'string', create_state_setter('cache'))
 mp.observe_property('cache-buffering-state', 'number', create_state_setter('cache_buffering'))
-mp.observe_property('demuxer-via-network', 'native', create_state_setter('is_stream', function()
-	Elements:trigger('dispositions')
-end))
+-- custom: a Twitch VOD that's still recording plays from a local copy of its playlist (livevod.lua):
+-- still count it as a stream, like any other VOD
+local function update_is_stream()
+	local net = mp.get_property_native('demuxer-via-network') == true
+	local vod = (mp.get_property('path') or ''):match('twitch%.tv/videos/') ~= nil
+	local v = net or vod
+	if state.is_stream ~= v then
+		set_state('is_stream', v)
+		Elements:trigger('dispositions')
+		request_render()
+	end
+end
+mp.observe_property('demuxer-via-network', 'native', update_is_stream)
+mp.observe_property('path', 'native', update_is_stream)
 mp.observe_property('demuxer-cache-state', 'native', function(prop, cache_state)
 	local cached_ranges, bof, eof, uncached_ranges = nil, nil, nil, nil
 	if cache_state then
@@ -864,8 +875,39 @@ bind_command('audio', create_select_tracklist_type_menu_opener({
 bind_command('video', create_select_tracklist_type_menu_opener({
 	title = t('Video'), type = 'video', prop = 'vid', load_command = 'script-binding uosc/load-video',
 }))
+-- custom: clean names in the episode list ("S09 E07 · Mortgully The Last Rickforest", "Dune Part Two (2024)")
+local NAME_JUNK = {}
+for w in ('1080p 720p 2160p 480p 4k uhd bluray blu ray brrip bdrip webrip web dl webdl hdtv remastered extended unrated directors cut x264 x265 h264 h265 hevc avc aac ac3 dts ddp5 10bit yify yts rarbg proper repack imax amzn nf hmax dsnp'):gmatch('%S+') do NAME_JUNK[w] = true end
+local function clean_words(t)
+	local words = {}
+	for w in t:gmatch('%S+') do
+		local lw = w:lower():gsub('[%[%]%(%)]', '')
+		if (lw:match('^%d%d%d%d$') and tonumber(lw) >= 1900 and tonumber(lw) <= 2100) or NAME_JUNK[lw] or lw:match('^%d+p$') then break end
+		words[#words + 1] = (w:gsub('[%[%]%(%)]', ''))
+	end
+	local r = table.concat(words, ' '):gsub('%s*%-%s*$', '')
+	if not r:find('%u') then r = r:gsub('(%a)([%w\']*)', function(a, b) return a:upper() .. b end) end
+	return r
+end
+function pretty_media_name(file)
+	local n = (file:match('([^/\\]+)$') or file):gsub('%.[^%.]+$', ''):gsub('^www%.%S+%s*%-%s*', ''):gsub('%b[]', ' ')
+	n = n:gsub('[%._]', ' '):gsub('%s+', ' ')
+	local a, se, ep, b = n:match('^(.-)%s*[Ss](%d+)%s*[Ee](%d+)(.*)$')
+	if not a then a, ep, b = n:match('^(.-)%s+%-%s+[Ee][Pp]?(%d+)(.*)$') end
+	if not a then a, ep, b = n:match('^(.-)%s+%-%s+(%d+)(.*)$') end
+	if a and ep then
+		local label = se and string.format('S%02d E%02d', tonumber(se), tonumber(ep)) or ('Episode ' .. tonumber(ep))
+		local title = clean_words((b or ''):gsub('^%s*v%d+%s*', ' '):gsub('^%s*%-?%s*', ''))
+		local show = clean_words(a)
+		return title ~= '' and (label .. '  ·  ' .. title) or (show ~= '' and (show .. '  ·  ' .. label) or label), show
+	end
+	local year = n:match('[%(%[%s](19%d%d)[%)%]%s]') or n:match('[%(%[%s](20%d%d)[%)%]%s]') or n:match('%s(19%d%d)$') or n:match('%s(20%d%d)$')
+	local t = clean_words(n)
+	return year and (t .. ' (' .. year .. ')') or t
+end
+
 bind_command('playlist', create_self_updating_menu_opener({
-	title = t('Playlist'),
+	title = t('Episode List'),
 	type = 'playlist',
 	list_prop = 'playlist',
 	footnote = t('Paste path or url to add.') .. ' ' .. t('%s to reorder.', 'ctrl+up/down/pgup/pgdn/home/end'),
@@ -875,8 +917,10 @@ bind_command('playlist', create_self_updating_menu_opener({
 		for index, item in ipairs(playlist) do
 			local title = type(item.title) == 'string' and #item.title > 0 and item.title or false
 			items[index] = {
-				title = (not force_filename and title) and title
-					or (is_protocol(item.filename) and item.filename or serialize_path(item.filename).basename),
+				-- (files on disk always get the clean name - the playing one would otherwise show its
+				-- embedded tag title, e.g. "... S01E02 1080p Blu-ray Remux VC-1 DD 5.1")
+				title = is_protocol(item.filename) and ((not force_filename and title) and title or item.filename)
+					or pretty_media_name(item.filename),
 				hint = tostring(index),
 				active = item.current,
 				value = index,

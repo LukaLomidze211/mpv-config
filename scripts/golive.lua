@@ -1,3 +1,8 @@
+local UI_FONT = (function() -- custom: the whole player uses one font: osd-font in mpv.conf
+    local f = mp.get_property("options/osd-font") or ""
+    if f == "" or f == "sans-serif" then return "Arial" end
+    return f
+end)()
 -- the player colour (Settings > Player), white by default
 ACCENT = "FFFFFF"
 mp.observe_property("user-data/accent", "native", function(_, rgb)
@@ -37,13 +42,29 @@ local function draw_flash()
     local iy = math.floor(cy - 12 * grow)
     local out = "{\\an5\\pos(" .. cx .. "," .. iy .. ")" .. style .. (flash_mirror and "\\fry180" or "") ..
         "\\fnMaterialIconsRound-Regular\\fs" .. fs .. "}" .. flash_icon
+    if flash_icon == "keyboard_double_arrow_left" or flash_icon == "keyboard_double_arrow_right" then
+        -- «/»: a small arrow tucked inside a big one (same look as the bar buttons)
+        local left = flash_icon == "keyboard_double_arrow_left"
+        local dir = left and -1 or 1
+        local g = left and "chevron_left" or "chevron_right"
+        local parts = { { cx - dir * 0.2 * fs, 0.6 * fs, 0.018 * fs + 0.0166 * fs }, { cx + dir * 0.1 * fs, fs, 0.018 * fs } }
+        local o = {}
+        for pass = 1, 2 do
+            for _, p in ipairs(parts) do
+                o[#o + 1] = string.format("{\\an5\\pos(%.1f,%d)\\shad0\\1c&H%s&\\1a&H%s&\\bord%.1f\\3c&H%s&\\3a&H%s&\\fnMaterialIconsRound-Regular\\fs%d}%s",
+                    p[1], iy, ACCENT, alpha(1), p[3] + (pass == 1 and 2 or 0), pass == 1 and "000000" or ACCENT,
+                    pass == 1 and alpha(0.85) or alpha(1), math.floor(p[2] + 0.5), g)
+            end
+        end
+        out = table.concat(o, "\n")
+    end
     if flash_inner then -- e.g. the "15" inside the circle arrow
         out = out .. "\n{\\an5\\pos(" .. cx .. "," .. math.floor(iy + fs * 0.06) .. ")" .. style ..
-            "\\fnArial\\b1\\fs" .. math.floor(fs * (#flash_inner > 1 and 0.23 or 0.26) + 0.5) .. "}" .. flash_inner
+            "\\fn" .. UI_FONT .. "\\b1\\fs" .. math.floor(fs * (#flash_inner > 1 and 0.23 or 0.26) + 0.5) .. "}" .. flash_inner
     end
     if flash_label ~= "" then
         out = out .. "\n{\\an8\\pos(" .. cx .. "," .. math.floor(cy + 40 * grow) .. ")" .. style ..
-            "\\fnArial\\b1\\fs" .. math.floor(32 * grow + 0.5) .. "}" .. ass_text(flash_label)
+            "\\fn" .. UI_FONT .. "\\b1\\fs" .. math.floor(32 * grow + 0.5) .. "}" .. ass_text(flash_label)
     end
     flash_ov.data = out
     flash_ov:update()
@@ -110,20 +131,36 @@ end
 -- "live" = the newest part mpv has downloaded. Seeking past it ends the stream, so stay 1 s inside it.
 -- one jump to 1 s before the newest downloaded moment, then just play
 mp.add_key_binding(nil, "go-live", function()
-    if not is_stream() then return end -- only means something on live streams
+    if not is_stream() then
+        -- the broadcast's VOD (opened with Rewind): Backspace/End go back to live
+        if mp.get_property_native("user-data/vod-live") then mp.commandv("script-binding", "livevod/live") end
+        return
+    end
     mp.set_property_bool("pause", false)
     local pos, e = mp.get_property_number("time-pos"), cache_end()
     if pos and e and e - pos > 1.6 then mp.commandv("seek", tostring(e - 1), "absolute+exact") end
     flash("live_tv", "Live")
+    -- jumped forward a lot (after a long pause): forget what was skipped and the rewind history
+    -- so the memory is freed right away - by shrinking the rewind space to almost nothing for a
+    -- moment, then setting it back (playback isn't interrupted). Rewinding builds up again from here.
+    if pos and e and e - pos > 30 then
+        local keep = mp.get_property("demuxer-max-back-bytes")
+        mp.set_property("demuxer-max-back-bytes", "1MiB")
+        mp.add_timeout(3, function() mp.set_property("demuxer-max-back-bytes", keep) end)
+    end
 end)
 mp.register_event("start-file", function() last_end, last_change = nil, nil end)
 -- streams: the time on the left counts from when you opened the stream (some streams send a clock
 -- that started when the streamer went live, e.g. 7:08:20)
-local live_start = nil
-mp.register_event("start-file", function() live_start = nil mp.set_property_native("user-data/live-start", 0) end)
+local live_start, anchored_at = nil, nil
+mp.register_event("start-file", function() live_start, anchored_at = nil, nil mp.set_property_native("user-data/live-start", 0) end)
 mp.observe_property("time-pos", "number", function(_, pos)
-    if live_start or not pos or not (is_stream and is_stream()) then return end
-    live_start = pos
+    if not pos or not (is_stream and is_stream()) then return end
+    local now = mp.get_time()
+    -- the first reading can be 0 before the stream's own clock (e.g. 5:27:13 into the broadcast)
+    -- kicks in: during the first seconds, re-anchor when the position jumps ahead of real time
+    if live_start and not (now - anchored_at < 15 and pos - live_start > now - anchored_at + 10) then return end
+    live_start, anchored_at = pos, anchored_at or now
     mp.set_property_native("user-data/live-start", pos)
 end)
 -- the "-0:42" timer on the control bar reads this
@@ -136,7 +173,12 @@ mp.set_property_native("user-data/live", false) -- see uosc.conf controls
 
 function is_stream()
     local path = mp.get_property("path", "")
-    return path == "-" or path:match("^%a+://") ~= nil
+    if path == "-" then return true end -- Streamlink (Twitch live)
+    if not path:match("^%a+://") then return false end
+    if path:match("twitch%.tv/videos/") then return false end -- Twitch VODs (even one still recording)
+    -- a link: live only if it has no fixed length (a YouTube video or a VOD is a normal video)
+    local dur = mp.get_property_number("duration")
+    return not (dur and dur > 0)
 end
 
 local function safe_seek(delta)
@@ -184,7 +226,11 @@ mp.add_key_binding(nil, "back-5", function() skip(-5) end)
 mp.add_key_binding(nil, "forward-5", function() skip(5) end)
 
 mp.add_key_binding(nil, "show-delay", function()
-    if not is_stream() then return end -- only means something on live streams
+    if not is_stream() then
+        -- the broadcast's VOD (opened with Rewind): Backspace/End go back to live
+        if mp.get_property_native("user-data/vod-live") then mp.commandv("script-binding", "livevod/live") end
+        return
+    end
     local ahead = behind()
     if ahead < 2.5 then
         flash("live_tv", "At live", 0.5)
@@ -216,6 +262,30 @@ local function fmt(t)
     return string.format("%02d:%02d", m, s)
 end
 
+-- measures the ink of the time text (left and right edge, at 40 px), whatever the font
+local clock_meas = mp.create_osd_overlay("ass-events")
+clock_meas.res_y, clock_meas.compute_bounds, clock_meas.hidden = 720, true, true
+local ink_cache = {}
+function clock_ink(text)
+    local _, hh = mp.get_osd_size()
+    text = text -- (cache per window height too)
+    local ck = text .. "@" .. tostring(hh)
+    if ink_cache[ck] then return ink_cache[ck][1], ink_cache[ck][2] end
+    -- measured in real screen pixels (like the chat panel does), then scaled to the 720-high layout
+    local w, h = mp.get_osd_size()
+    if not w or not h or h <= 0 then w, h = 1280, 720 end
+    local k = h / 720
+    clock_meas.res_x, clock_meas.res_y = w, h
+    clock_meas.data = "{\\an7\\pos(0,0)\\fn" .. UI_FONT .. "\\fs" .. string.format("%.2f", 40 * k) .. "\\bord0\\shad0}" .. text
+    local r = clock_meas:update()
+    local x0, x1 = 0, #text * 20
+    if r and r.x0 and r.x1 and r.x1 > r.x0 then x0, x1 = r.x0 / k, r.x1 / k end
+    local n = 0 for _ in pairs(ink_cache) do n = n + 1 end
+    if n > 400 then ink_cache = {} end
+    ink_cache[ck] = { x0, x1 }
+    return x0, x1
+end
+
 -- the volume circle shows in the same spot: whichever was called last is shown, never both
 local volume_until = 0
 local function draw_clock()
@@ -229,24 +299,15 @@ local function draw_clock()
     if dur and dur > 0 and not is_stream() then text = text .. " / " .. fmt(dur) end
     local _, _, aspect = mp.get_osd_size()
     local width = 720 * ((aspect and aspect > 0) and aspect or 16/9)
-    clock.data = "{\\an9\\pos(" .. math.floor(width - 44) .. ",16)\\fnArial\\fs40\\bord2\\shad0\\1c&HFFFFFF&\\3c&H000000&}" .. text
+    -- measure where the letters really are (any font): ring and text line up with that
+    local ix0, ix1 = clock_ink(text)
+    local ink_l = width - 44 - (ix1 - ix0)
+    clock.data = "{\\an7\\pos(" .. string.format("%.1f", ink_l - ix0) .. ",16)\\fn" .. UI_FONT .. "\\fs40\\bord2\\shad0\\1c&HFFFFFF&\\3c&H000000&}" .. text
     -- "how much watched" ring around the time (not for live streams)
     if dur and dur > 0 and not is_stream() then
         local frac = math.max(0, math.min(1, pos / dur))
-        -- same width as the time text above it (Arial widths: digits .556 em, ": /" .278 em)
-        local em = 40 * 0.895
-        local tw = 0
-        for ch in text:gmatch(".") do tw = tw + ((ch:match("%d") and 0.556) or 0.278) * em end
-        -- line up with the text's visible edges: the round line ends (and outline) stick out
-        -- about 2.5 px, so the line itself starts/ends that much inside the text edges
-        local text_r, text_l = width - 44, width - 44 - tw
-        -- each digit's ink sits a little inside its box (Arial; a "1" a lot more), so look up
-        -- where the first digit's ink starts and the last digit's ink ends
-        local INK_L = { ["0"]=.042, ["1"]=.109, ["2"]=.029, ["3"]=.042, ["4"]=.013, ["5"]=.042, ["6"]=.038, ["7"]=.046, ["8"]=.041, ["9"]=.037 }
-        local INK_R = { ["0"]=.512, ["1"]=.373, ["2"]=.494, ["3"]=.509, ["4"]=.533, ["5"]=.509, ["6"]=.512, ["7"]=.505, ["8"]=.512, ["9"]=.508 }
-        local first, last = text:sub(1, 1), text:sub(-1)
-        local bx1 = text_l + (INK_L[first] or 0.04) * em + 2.5
-        local bx2 = text_r - (0.556 - (INK_R[last] or 0.51)) * em - 2.5
+        local bx1 = ink_l + 2.5
+        local bx2 = width - 44 - 2.5
         -- progress ring: a rounded outline (pill) around the time. It starts at the top middle
         -- and fills clockwise as you watch: the watched part is a glowing white line, the rest faint.
         local x1, x2, y1, y2 = bx1 - 22, bx2 + 22, 9, 65
@@ -326,7 +387,7 @@ mp.observe_property("user-data/volume-flash", "native", function(_, t)
 end)
 mp.add_key_binding(nil, "toggle-clock", function()
     clock_pinned = not clock_pinned
-    flash("schedule", clock_pinned and "Time: always on" or "Time: only when skipping", 0.5)
+    flash("schedule", clock_pinned and "Always On" or "When Skipping", 0.5)
     draw_clock()
 end)
 
@@ -348,14 +409,22 @@ mp.add_key_binding(nil, "next-audio", function()
 end)
 
 -- timeline right side: "-time" for streams (= how far behind live), full length for movies
-mp.register_event("file-loaded", function()
-    local mode = is_stream() and "playtime-remaining" or "total"
+local last_mode = nil
+local function update_mode()
+    local live = is_stream()
+    if live == last_mode then return end
+    last_mode = live
+    local mode = live and "playtime-remaining" or "total"
     mp.commandv("change-list", "script-opts", "append", "uosc-destination_time=" .. mode)
     -- streams: shade the part of the timeline you can't rewind to (older than the saved ~10 min)
-    mp.commandv("change-list", "script-opts", "append", "uosc-timeline_cache=" .. (is_stream() and "yes" or "no"))
+    mp.commandv("change-list", "script-opts", "append", "uosc-timeline_cache=" .. (live and "yes" or "no"))
     -- tells the control bar it's a stream (streams hide menu/playlist/prev/next, show "-0:04" on the right)
-    mp.set_property_native("user-data/live", is_stream())
-end)
+    mp.set_property_native("user-data/live", live)
+end
+mp.register_event("start-file", function() last_mode = nil end)
+mp.register_event("file-loaded", update_mode)
+-- links (YouTube) can report their length a moment after loading: decide again when it arrives
+mp.observe_property("duration", "number", function() if last_mode ~= nil then update_mode() end end)
 
 -- V: switch between the subtitle tracks that exist (never "no subtitles"; C turns them on/off)
 mp.add_key_binding(nil, "next-sub", function()
@@ -377,23 +446,84 @@ end)
 
 -- while the bar is showing, lift subtitles above it; drop them back when it hides
 -- (uses sub-pos: % of screen height, 100 = bottom. works for all subtitle types)
-local SUB_LOW, SUB_HIGH = mp.get_property_number("sub-pos", 100), 96
+-- SUB_LOW = the normal position. R / Shift+R change it for the show you're watching only
+-- (remembered in ~~/sub-pos.json, per show; other shows keep the default). Lifted = 4 higher.
+local sp_utils = require "mp.utils"
+do local m = require "mp.utils" local fj = m.format_json m.format_json = function(v) return (fj(v)) end end -- (one result on every mpv version)
+local SUB_FILE = mp.command_native({ "expand-path", "~~/sub-pos.json" })
+local SUB_DEFAULT = mp.get_property_number("sub-pos", 100)
+local SUB_LOW = SUB_DEFAULT
+local sub_map = {}
+do
+    local f = io.open(SUB_FILE, "r")
+    if f then sub_map = sp_utils.parse_json(f:read("*a") or "") or {} f:close() end
+end
+-- which show: the name before "S01E02" in the file name; a movie: the file itself
+local function show_id()
+    local path = mp.get_property("path") or ""
+    if path == "" or path == "-" or path:match("^%a+://") then return nil end
+    local _, name = sp_utils.split_path(path)
+    local show = name:match("^(.-)[%s%._%-]+[Ss]%d+%s*[Ee]%d+") or name:match("^(.-)%s+%-%s+[Ee]?[Pp]?%d+")
+    if show and show ~= "" then
+        return "show:" .. show:lower():gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+    return "file:" .. path:lower()
+end
+local cur_show
+-- (at least up to 98: from below 100 the subtitles may be pinned to the screen edge, so -4 would not show)
+local function sub_high() return math.max(0, math.min(SUB_LOW - 3, 98)) end
+-- where they sit normally. Picture subtitles (Blu-ray PGS, DVD) are part of the frame: pushed
+-- much below 100 they leave the screen, so they never go lower than 104
+local IMAGE_SUBS = { hdmv_pgs_subtitle = true, dvd_subtitle = true, dvb_subtitle = true, xsub = true }
+local function low_pos()
+    local codec = mp.get_property("current-tracks/sub/codec") or ""
+    if IMAGE_SUBS[codec] then return math.min(SUB_LOW, 104) end
+    -- text subs past 100 slide off the bottom of the screen (a position saved for picture subs of
+    -- another season can be higher): never lower than the screen edge
+    return math.min(SUB_LOW, 100)
+end
 local subs_up = false
+local function set_subs(v) mp.set_property_number("sub-pos", v) end
+mp.observe_property("sub-pos", "number", function(_, v)
+    -- (our own lift/drop: ignore)
+    if not v or v == SUB_LOW or v == low_pos() or (subs_up and v == sub_high()) then return end
+    -- you moved them (R / Shift+R): the new position for this show
+    local base = subs_up and v + (SUB_LOW - sub_high()) or v
+    if base ~= SUB_LOW then
+        SUB_LOW = base
+        if cur_show then
+            sub_map[cur_show] = SUB_LOW ~= SUB_DEFAULT and SUB_LOW or nil
+            local f = io.open(SUB_FILE, "w")
+            if f then f:write(sp_utils.format_json(sub_map)) f:close() end
+        end
+    end
+end)
+-- each new file: that show's own position, or the default (and again when the subtitle track
+-- changes - picture subtitles have their own limit)
+mp.observe_property("current-tracks/sub/codec", "string", function()
+    if not subs_up then mp.set_property_number("sub-pos", low_pos()) end
+end)
+mp.register_event("file-loaded", function()
+    cur_show = show_id()
+    SUB_LOW = (cur_show and tonumber(sub_map[cur_show])) or SUB_DEFAULT
+    subs_up = false
+    mp.set_property_number("sub-pos", low_pos())
+end)
 local subs_timer
 subs_timer = mp.add_timeout(0.8, function()
     local pos = mp.get_property_native("mouse-pos")
     local _, h = mp.get_osd_size()
     if pos and pos.hover and h and pos.y > h - 60 then subs_timer:resume() return end -- mouse on the bar: keep up
     subs_up = false
-    mp.set_property_number("sub-pos", SUB_LOW)
+    set_subs(low_pos())
 end)
 subs_timer:kill()
 local function raise_subs()
-    if not subs_up then subs_up = true mp.set_property_number("sub-pos", SUB_HIGH) end
+    if not subs_up then subs_up = true set_subs(sub_high()) end
     subs_timer:kill() subs_timer:resume()
 end
 mp.observe_property("mouse-pos", "native", function(_, pos)
-    if pos and not pos.hover and subs_up then subs_timer:kill() subs_up = false mp.set_property_number("sub-pos", SUB_LOW) end
+    if pos and not pos.hover and subs_up then subs_timer:kill() subs_up = false set_subs(low_pos()) end
 end)
 
 -- moving the mouse anywhere over the video briefly shows the seek bar + buttons
@@ -421,7 +551,7 @@ mp.register_script_message("flash-chapter", function(dir)
         local ch = mp.get_property_number("chapter", -1)
         local c = (mp.get_property_native("chapter-list") or {})[ch + 1]
         local title = c and c.title and c.title ~= "" and c.title or ("Chapter " .. (ch + 1))
-        flash(dir == "prev" and "skip_previous" or "skip_next", title, 0.5)
+        flash(dir == "prev" and "keyboard_double_arrow_left" or "keyboard_double_arrow_right", title, 0.5)
     end)
 end)
 -- Episode flash: whenever another entry of the playlist starts (Numpad 1/2, the bar's
@@ -432,7 +562,7 @@ mp.register_event("start-file", function()
     local pos, count = mp.get_property_number("playlist-pos", -1), mp.get_property_number("playlist-count", 0)
     local path = mp.get_property("path", "")
     if last_entry and count > 1 and pos >= 0 and pos ~= last_entry.pos and last_entry.count == count then
-        flash(pos < last_entry.pos and "skip_previous" or "skip_next", ("Episode %d / %d"):format(pos + 1, count), 0.6)
+        flash(pos < last_entry.pos and "keyboard_double_arrow_left" or "keyboard_double_arrow_right", ("Episode %d / %d"):format(pos + 1, count), 0.6)
     end
     last_entry = { pos = pos, count = count }
 end)
@@ -448,3 +578,57 @@ mp.register_script_message("flash-delay", function(kind)
     local v = mp.get_property_number(prop, 0)
     flash(kind == "audio" and "graphic_eq" or "subtitles", (kind == "audio" and "Audio " or "Subtitles ") .. string.format("%+.1f s", v), 0.4)
 end)
+
+-- clicking the video pauses / plays - only in the middle third of the screen (like the middle tap
+-- zone in a manga reader); clicks on the left and right sides do nothing
+mp.add_key_binding(nil, "click", function()
+    local pos = mp.get_property_native("mouse-pos")
+    local w, h = mp.get_osd_size()
+    if not pos or not w or w <= 0 then return end
+    if pos.x >= w / 3 and pos.x <= w * 2 / 3 and pos.y >= h * 0.15 and pos.y <= h * 0.85 then
+        mp.command("cycle pause")
+    end
+end)
+
+-- how long the stream has been live (shown in the title at the top): Twitch says when it started
+local function fetch_live_since()
+    mp.set_property_native("user-data/live-since", 0)
+    if mp.get_property("path", "") ~= "-" then return end
+    local author = (mp.get_property("media-title") or ""):match("^(.-)%s+·%s")
+    local login = author and author:lower():gsub("%s+", "")
+    if not login or not login:match("^[%w_]+$") then return end
+    local body = '{"query":"{u:user(login:\\"' .. login .. '\\"){stream{createdAt}}}"}'
+    mp.command_native_async({ name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
+        args = { "C:\\Windows\\System32\\curl.exe", "-s", "-m", "8", "-H", "Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko",
+            "-H", "Content-Type: application/json", "--data-binary", body, "https://gql.twitch.tv/gql" } },
+        function(ok, res)
+            local data = ok and res and res.stdout and require("mp.utils").parse_json(res.stdout)
+            local at = type(data) == "table" and data.data and data.data.u and type(data.data.u.stream) == "table" and data.data.u.stream.createdAt
+            if type(at) ~= "string" then return end
+            local y, mo, d, h, mi, se = at:match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
+            if not y then return end
+            -- (Twitch gives UTC; os.time reads the table as local time: correct by the time-zone offset)
+            local now = os.time()
+            local offset = now - os.time(os.date("!*t", now))
+            local since = os.time({ year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h),
+                min = tonumber(mi), sec = tonumber(se) }) + offset
+            mp.set_property_native("user-data/live-since", since)
+        end)
+end
+mp.register_event("file-loaded", fetch_live_since)
+
+-- battery (laptops): checked every minute, shown next to the title at the top (TopBar.lua).
+-- PCs without a battery: nothing is shown.
+local function check_battery()
+    mp.command_native_async({ name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
+        args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_Battery | Select-Object -First 1 | ForEach-Object { \"$($_.EstimatedChargeRemaining) $($_.BatteryStatus)\" }" } },
+        function(ok, res)
+            local pct, st = ((ok and res and res.stdout) or ""):match("(%d+)%s+(%d+)")
+            if not pct then mp.set_property_native("user-data/battery", {}) return end
+            -- BatteryStatus 1 = running on battery; anything else = plugged in / charging
+            mp.set_property_native("user-data/battery", { pct = tonumber(pct), charging = tonumber(st) ~= 1 })
+        end)
+end
+check_battery()
+mp.add_periodic_timer(60, check_battery)

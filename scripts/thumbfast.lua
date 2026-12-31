@@ -55,6 +55,7 @@ local options = {
 }
 
 mp.utils = require "mp.utils"
+do local m = require "mp.utils" local fj = m.format_json m.format_json = function(v) return (fj(v)) end end -- (one result on every mpv version)
 mp.options = require "mp.options"
 mp.options.read_options(options, "thumbfast")
 
@@ -396,7 +397,18 @@ end
 
 local info_timer = nil
 
+-- custom: previews for online videos and live streams (normal previews can't be made for them)
+--   YouTube: YouTube's own little preview pictures ("storyboards"), one sheet downloaded when you hover there
+--   Twitch live (Streamlink): the channel's profile picture
+local net = nil
+local function net_publish()
+    local json = mp.utils.format_json({width=net.dw, height=net.dh, scale_factor=1, disabled=false, available=true,
+        socket=options.socket, thumbnail=options.thumbnail, overlay_id=options.overlay_id})
+    mp.command_native_async({"script-message", "thumbfast-info", json}, function() end)
+end
+
 local function info(w, h)
+    if net and net.dw and (net.kind ~= "live" or #net.snaps > 0) then net_publish() return end
     local rotate = properties["video-params"] and properties["video-params"]["rotate"]
     local image = properties["current-tracks/video"] and properties["current-tracks/video"]["image"]
     local albumart = image and properties["current-tracks/video"]["albumart"]
@@ -603,6 +615,9 @@ local function draw(w, h, script)
     if not w or not show_thumbnail then return end
     if x ~= nil then
         local scale_w, scale_h = options.scale_factor ~= 1 and (w * options.scale_factor) or nil, options.scale_factor ~= 1 and (h * options.scale_factor) or nil
+        if w > effective_w * 1.5 then -- custom: a full-size frame: draw it at thumbnail size
+            scale_w, scale_h = math.floor(effective_w * options.scale_factor + 0.5), math.floor(effective_h * options.scale_factor + 0.5)
+        end
         if pre_0_30_0 then
             mp.command_native({"overlay-add", options.overlay_id, x, y, options.thumbnail..".bgra", 0, "bgra", w, h, (4*w), scale_w, scale_h})
         else
@@ -616,6 +631,10 @@ end
 
 local function real_res(req_w, req_h, filesize)
     local count = filesize / 4
+    -- custom: sometimes the helper hands back the whole full-size frame (the shrink step didn't run);
+    -- use it as it is and shrink it when drawing instead of reading it with the wrong width (garbage)
+    local vp = properties["video-params"]
+    if vp and vp.w and vp.h and vp.w * vp.h == count and (vp.w ~= req_w or vp.h ~= req_h) then return vp.w, vp.h end
     local diff = (req_w * req_h) - count
 
     if (properties["video-params"] and properties["video-params"]["rotate"] or 0) % 180 == 90 then
@@ -633,7 +652,7 @@ local function real_res(req_w, req_h, filesize)
         for a = short_side, short_side - threshold, -1 do
             if count % a == 0 then
                 local b = count / a
-                if long_side - b < threshold then
+                if math.abs(long_side - b) < threshold then -- custom: abs (a far-off size was accepted)
                     if req_h < req_w then return b, a else return a, b end
                 end
             end
@@ -701,7 +720,7 @@ local function check_new_thumb()
         real_w, real_h = w, h
         if real_w and (real_w ~= last_real_w or real_h ~= last_real_h) then
             last_real_w, last_real_h = real_w, real_h
-            info(real_w, real_h)
+            if real_w > effective_w * 1.5 then info(effective_w, effective_h) else info(real_w, real_h) end
         end
         if not show_thumbnail then
             file_timer:kill()
@@ -949,8 +968,250 @@ mp.observe_property("vid", "native", sync_changes)
 mp.observe_property("edition", "native", sync_changes)
 mp.observe_property("duration", "native", on_duration)
 
-mp.register_script_message("thumb", thumb)
-mp.register_script_message("clear", clear)
+local NET_DIR = (os.getenv("TEMP") or ".") .. "\\mpv-previews"
+local CURL = "C:\\Windows\\System32\\curl.exe"
+local MPV = "mpv"
+local function sub_async(args, cb)
+    mp.command_native_async({name="subprocess", playback_only=false, capture_stdout=true, capture_stderr=true, args=args},
+        function(ok, res) cb(ok and res and res.status == 0, res) end)
+end
+local function ensure_dir()
+    if not mp.utils.file_info(NET_DIR) then
+        mp.command_native({name="subprocess", playback_only=false, capture_stderr=true, args={"cmd", "/c", "mkdir", NET_DIR}})
+    end
+end
+-- picture file -> raw picture mpv can draw (written next to it, renamed only when complete)
+local function to_raw(img, out, vf, cb)
+    sub_async({MPV, "--no-config", "--msg-level=all=no", img, "--frames=1", "--vf=" .. vf,
+        "--of=rawvideo", "--ovc=rawvideo", "--o=" .. out .. ".part"}, function()
+        os.remove(img)
+        local f = io.open(out .. ".part", "rb")
+        local size = f and f:seek("end") or 0
+        if f then f:close() end
+        if size > 0 then os.remove(out) os.rename(out .. ".part", out) else os.remove(out .. ".part") end
+        cb(size)
+    end)
+end
+
+local last_drawn = nil
+local function net_draw(file, w, h)
+    -- (only when something changed: the picture or where it sits)
+    local key = file .. net.x .. "," .. net.y
+    if key == last_drawn then return end
+    last_drawn = key
+    mp.command_native_async({"overlay-add", options.overlay_id, net.x, net.y, file, 0, "bgra", w, h, w * 4, net.dw, net.dh}, function() end)
+end
+-- cut a downloaded sheet into small single-picture files (drawing a corner of the big sheet was slow)
+local function split_sheet(raw, w, cols, rows, prefix)
+    local f = io.open(raw, "rb")
+    if not f then return 0 end
+    local data = f:read("*a")
+    f:close()
+    os.remove(raw)
+    local tw, th = net.tw, net.th
+    local n = 0
+    for r = 0, rows - 1 do
+        for c = 0, cols - 1 do
+            local parts = {}
+            for line = 0, th - 1 do
+                local start = ((r * th + line) * w + c * tw) * 4 + 1
+                parts[#parts + 1] = data:sub(start, start + tw * 4 - 1)
+            end
+            local out = io.open(prefix .. n .. ".bgra", "wb")
+            if out then out:write(table.concat(parts)) out:close() end
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local net_fetch
+local function net_thumb(time, r_x, r_y)
+    time = tonumber(time)
+    if not time or r_x == "" or r_y == "" then return end
+    net.x, net.y, net.time, net.showing = math.floor(r_x + 0.5), math.floor(r_y + 0.5), time, true
+    if net.kind == "live" then
+        local best, bd = nil, nil
+        for _, s in ipairs(net.snaps) do
+            local d = math.abs(s.time - time)
+            if not bd or d < bd then best, bd = s, d end
+        end
+        if best then net_draw(best.file, 288, 162) end
+        return
+    end
+    if not net.frags then return end
+    local fi
+    for i, f in ipairs(net.frags) do if time >= f.start then fi = i end end
+    if not fi then return end
+    local f = net.frags[fi]
+    net.focus = fi
+    local tiles = net.sheets[fi]
+    if tiles then
+        local idx = f.dur > 0 and math.floor((time - f.start) / f.dur * net.rows * net.cols) or 0
+        idx = math.max(0, math.min(idx, tiles - 1))
+        net_draw(NET_DIR .. "\\" .. net.id .. "_" .. fi .. "_" .. idx .. ".bgra", net.tw, net.th)
+        return
+    end
+    net_fetch(fi)
+end
+
+-- download one sheet (and then its neighbours, so moving along the bar doesn't wait)
+net_fetch = function(fi, me)
+    me = me or net
+    if not me or not me.frags or not me.frags[fi] or me.sheets[fi] or me.busy[fi] then return end
+    me.busy[fi] = true
+    ensure_dir()
+    local base = NET_DIR .. "\\" .. me.id .. "_" .. fi
+    sub_async({CURL, "-s", "-L", "-m", "15", "-o", base .. ".img", me.frags[fi].url}, function(ok)
+        if not ok then me.busy[fi] = nil return end
+        to_raw(base .. ".img", base .. ".sheet", "format=bgra", function(size)
+            me.busy[fi] = nil
+            -- the sheet's width: normally all columns; the last sheet can be shorter
+            for cols = me.cols, 1, -1 do
+                local w = cols * me.tw
+                local rows = size / (w * 4) / me.th
+                if size > 0 and rows == math.floor(rows) and rows >= 1 and rows <= me.rows then
+                    if net ~= me then os.remove(base .. ".sheet") return end
+                    me.sheets[fi] = split_sheet(base .. ".sheet", w, cols, rows, base .. "_")
+                    break
+                end
+            end
+            if net == me and me.showing then last_drawn = nil net_thumb(me.time, me.x, me.y) end
+            -- (only the sheets right around where you are, not the whole video)
+            local focus = me.focus or fi
+            if math.abs(fi + 1 - focus) <= 2 then net_fetch(fi + 1, me) end
+            if math.abs(fi - 1 - focus) <= 2 then net_fetch(fi - 1, me) end
+        end)
+    end)
+end
+
+local function net_setup()
+    net = nil
+    local path = mp.get_property("path", "")
+    local id = path:match("youtube%.com/watch%?.-v=([%w_%-]+)") or path:match("youtu%.be/([%w_%-]+)")
+        or path:match("youtube%.com/shorts/([%w_%-]+)") or path:match("youtube%.com/live/([%w_%-]+)")
+    local scale = mp.get_property_number("display-hidpi-scale", 1) or 1
+    if id then
+        local me = {kind = "sb", id = id, sheets = {}, busy = {}}
+        net = me
+        sub_async({"yt-dlp", "-J", "--no-warnings", "--skip-download", "--no-playlist", path}, function(ok, res)
+            if net ~= me then return end
+            local data = ok and res.stdout and mp.utils.parse_json(res.stdout)
+            local best
+            for _, f in ipairs(type(data) == "table" and data.formats or {}) do
+                if type(f.format_id) == "string" and f.format_id:match("^sb") and f.fragments and f.rows and f.columns and f.width then
+                    if not best or f.width > best.width then best = f end
+                end
+            end
+            if not best then net = nil return end
+            me.tw, me.th, me.rows, me.cols = best.width, best.height, best.rows, best.columns
+            me.frags = {}
+            local t = 0
+            for _, fr in ipairs(best.fragments) do
+                me.frags[#me.frags + 1] = {url = fr.url, start = t, dur = fr.duration or 0}
+                t = t + (fr.duration or 0)
+            end
+            me.dw = math.floor(288 * scale + 0.5)
+            me.dh = math.floor(me.dw * me.th / me.tw + 0.5)
+            net_publish()
+            -- the part you're at, ready before you hover
+            local now = mp.get_property_number("time-pos", 0) or 0
+            for i, fr in ipairs(me.frags) do if now >= fr.start and now < fr.start + fr.dur then me.focus = i net_fetch(i, me) end end
+        end)
+    elseif path:match("twitch%.tv/videos/(%d+)") then
+        -- Twitch VOD: Twitch's own preview sheets (a picture every few seconds of the broadcast)
+        local vid = path:match("twitch%.tv/videos/(%d+)")
+        local me = {kind = "sb", id = "twv" .. vid, sheets = {}, busy = {}}
+        net = me
+        local body = mp.utils.format_json({query = '{video(id:"' .. vid .. '"){seekPreviewsURL}}'})
+        sub_async({CURL, "-s", "-m", "8", "-H", "Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko", "-H", "Content-Type: application/json",
+            "--data-binary", body, "https://gql.twitch.tv/gql"}, function(ok, res)
+            if net ~= me then return end
+            local d = ok and res.stdout and mp.utils.parse_json(res.stdout)
+            local url = type(d) == "table" and type(d.data) == "table" and type(d.data.video) == "table" and d.data.video.seekPreviewsURL
+            if type(url) ~= "string" or url == "" then net = nil return end
+            sub_async({CURL, "-s", "-L", "-m", "10", url}, function(ok2, res2)
+                if net ~= me then return end
+                local info = ok2 and res2.stdout and mp.utils.parse_json(res2.stdout)
+                local best
+                for _, q in ipairs(type(info) == "table" and info or {}) do
+                    if type(q) == "table" and q.images and q.width and q.rows and q.cols and q.interval then
+                        if not best or q.width > best.width then best = q end
+                    end
+                end
+                if not best then net = nil return end
+                local dir = url:match("^(.*/)")
+                me.tw, me.th, me.rows, me.cols = best.width, best.height, best.rows, best.cols
+                me.frags = {}
+                local per = best.rows * best.cols * best.interval -- seconds covered by one sheet
+                for i, img in ipairs(best.images) do
+                    me.frags[#me.frags + 1] = {url = dir .. img, start = (i - 1) * per, dur = per}
+                end
+                me.dw = math.floor(288 * scale + 0.5)
+                me.dh = math.floor(me.dw * me.th / me.tw + 0.5)
+                net_publish()
+                local now = mp.get_property_number("time-pos", 0) or 0
+                for i, fr in ipairs(me.frags) do if now >= fr.start and now < fr.start + fr.dur then me.focus = i net_fetch(i, me) end end
+            end)
+        end)
+    elseif path == "-" then
+        -- live stream: a small snapshot of what's on screen every 10 s while it plays; hovering the bar
+        -- shows the one closest to that moment (you can only go back over what was played anyway)
+        local me = {kind = "live", snaps = {}, n = 0}
+        net = me
+        me.dw, me.dh = math.floor(288 * scale + 0.5), math.floor(162 * scale + 0.5)
+        local busy = false
+        local function snap()
+            if net ~= me or busy or mp.get_property_native("pause") then return end
+            local pos = mp.get_property_number("time-pos")
+            if not pos then return end
+            busy = true
+            ensure_dir()
+            me.n = me.n + 1
+            local base = NET_DIR .. "\\live_" .. mp.get_property("pid") .. "_" .. me.n
+            mp.command_native_async({"screenshot-to-file", base .. ".jpg", "video"}, function(ok)
+                if not ok then busy = false return end
+                to_raw(base .. ".jpg", base .. ".bgra", "scale=288:162,format=bgra", function(size)
+                    busy = false
+                    if net ~= me then os.remove(base .. ".bgra") return end
+                    if size ~= 288 * 162 * 4 then return end
+                    me.snaps[#me.snaps + 1] = {time = pos, file = base .. ".bgra"}
+                    -- keep about the last 20 minutes
+                    if #me.snaps > 120 then os.remove(table.remove(me.snaps, 1).file) end
+                    if #me.snaps == 1 then net_publish() end
+                end)
+            end)
+        end
+        me.timer = mp.add_periodic_timer(10, snap)
+        mp.add_timeout(2, snap)
+        me.dw_ready = true
+    end
+end
+
+mp.register_script_message("thumb", function(...)
+    if net then if net.dw and (net.kind ~= "live" or #net.snaps > 0) then net_thumb(...) end return end
+    thumb(...)
+end)
+mp.register_script_message("clear", function()
+    if net then net.showing = false end
+    last_drawn = nil
+    clear()
+end)
+-- previews of the video you're leaving: deleted (they're in the temp folder)
+local function net_cleanup()
+    if net and net.kind == "live" then
+        if net.timer then net.timer:kill() end
+        for _, s in ipairs(net.snaps) do os.remove(s.file) end
+        return
+    end
+    if not (net and net.id) then return end
+    for _, f in ipairs(mp.utils.readdir(NET_DIR, "files") or {}) do
+        if f:sub(1, #net.id + 1) == net.id .. "_" then os.remove(NET_DIR .. "\\" .. f) end
+    end
+end
+mp.register_event("start-file", function() net_cleanup() net = nil end)
+mp.register_event("shutdown", net_cleanup)
+mp.register_event("file-loaded", net_setup)
 
 mp.register_event("file-loaded", file_load)
 mp.register_event("shutdown", shutdown)

@@ -94,3 +94,41 @@ mp.register_event("file-loaded", function()
     end
     if added > 0 then mp.osd_message("Subtitles found: " .. added, 2) end
 end)
+
+-- Subtitles on by default: mpv only picks a track on its own when it's tagged with your language
+-- (English). Many files have untagged tracks ("und"), so nothing got picked. If no track is
+-- chosen, pick English, else an untagged full (not "forced"/signs-only) track; other languages stay off.
+-- (Turning subtitles off with C still works and is remembered - that hides them, it doesn't
+-- unselect the track.)
+local function is_english(t)
+    local l = (t.lang or ""):lower()
+    local n = (t.title or ""):lower()
+    return l == "en" or l == "eng" or l == "english" or n:find("english") ~= nil
+end
+mp.register_event("file-loaded", function()
+    mp.add_timeout(0.6, function()
+        if mp.get_property("sid", "no") ~= "no" then return end
+        local subs = {}
+        for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+            if t.type == "sub" then subs[#subs + 1] = t end
+        end
+        if #subs == 0 then return end
+        local function full(t)
+            local n = (t.title or ""):lower()
+            return not t.forced and not n:find("forced") and not n:find("sign")
+        end
+        local pick
+        for _, t in ipairs(subs) do if is_english(t) and full(t) then pick = t break end end
+        if not pick then
+            for _, t in ipairs(subs) do
+                local l = (t.lang or ""):lower()
+                if (l == "" or l == "und") and full(t) then pick = t break end
+            end
+        end
+        if not pick then
+            -- (only other languages: leave them off)
+            return
+        end
+        mp.set_property_number("sid", pick.id)
+    end)
+end)

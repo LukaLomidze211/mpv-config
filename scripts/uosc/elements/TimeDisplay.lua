@@ -11,6 +11,11 @@ function TimeDisplay:init(props)
 	if self.mode == 'behind' then -- keep the timer counting while paused too
 		self:observe_mp_property('user-data/live-behind', function() if self:get_visibility() > 0 then request_render() end end)
 	end
+	if self.mode == 'quality' then -- live streams: "1080p60" (what Streamlink is sending)
+		for _, prop in ipairs({'video-params/h', 'container-fps', 'estimated-vf-fps'}) do
+			self:observe_mp_property(prop, function() request_render() end)
+		end
+	end
 	if self.mode == 'elapsed' then
 		-- hovering the time slides out -5 / +5 buttons on both sides of it
 		self.expanded, self.progress = false, 0
@@ -56,8 +61,7 @@ local function fmt(t)
 end
 
 local function is_stream()
-	local path = mp.get_property('path', '')
-	return path == '-' or path:match('^%a+://') ~= nil
+	return mp.get_property_native('user-data/live') == true -- live streams only (YouTube videos count as files)
 end
 
 function TimeDisplay:on_prop_time()
@@ -77,6 +81,12 @@ function TimeDisplay:render()
 		end
 		text = '-' .. fmt(behind)
 		live = false
+	elseif self.mode == 'quality' then
+		local h = mp.get_property_number('video-params/h')
+		if not h then return end
+		local fps = mp.get_property_number('container-fps') or mp.get_property_number('estimated-vf-fps') or 0
+		text = string.format('%dp%s', h, fps >= 48 and '60' or '')
+		if mp.get_property_native('user-data/autoq') then text = 'Auto · ' .. text end -- (autoquality.lua)
 	elseif self.mode == 'elapsed' then -- left of the seek bar: time played
 		text = fmt(state.time)
 	elseif self.mode == 'total' then -- right of the seek bar: full length, hover = time remaining
@@ -119,7 +129,7 @@ function TimeDisplay:render()
 	end
 	ass:rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, {
 		color = '000000', radius = h / 2, -- same oval pill as the time
-		opacity = ((hover and self.mode == 'behind') and 0.45 or PILL_OPACITY) * visibility, -- darker on hover = clickable
+		opacity = ((hover and (self.mode == 'behind' or self.mode == 'quality')) and 0.45 or PILL_OPACITY) * visibility, -- darker on hover = clickable
 	})
 	if self.mode == 'behind' then -- the timer itself is the "go to live" button
 		cursor:zone('primary_click', {ax = cx - w / 2, ay = cy - h / 2, bx = cx + w / 2, by = cy + h / 2}, function()
@@ -127,23 +137,26 @@ function TimeDisplay:render()
 		end)
 		if hover then ass:tooltip({ax = cx - w / 2, ay = self.ay, bx = cx + w / 2, by = self.by}, 'Jump to live') end
 	end
+	if self.mode == 'quality' then -- custom: click "1080p60" to pick another quality (episodes.lua)
+		cursor:zone('primary_click', {ax = cx - w / 2, ay = cy - h / 2, bx = cx + w / 2, by = cy + h / 2}, function()
+			mp.command('script-binding episodes/quality')
+		end)
+		if hover then ass:tooltip({ax = cx - w / 2, ay = self.ay, bx = cx + w / 2, by = self.by}, 'Quality') end
+	end
 	if p > 0.01 then
 		for _, b in ipairs({{-1, 'replay_5', 'golive/back-5', 'Back 5 s'}, {1, 'forward_5', 'golive/forward-5', 'Forward 5 s'}}) do
 			-- slide out from behind the time to either side, fading in
 			local bx = cx + b[1] * (w / 2 + bgap + btn / 2) * p
 			local r = {ax = bx - btn / 2, ay = cy - btn / 2, bx = bx + btn / 2, by = cy + btn / 2}
 			local hv = p > 0.9 and cursor.x >= r.ax and cursor.x <= r.bx and cursor.y >= r.ay and cursor.y <= r.by
-			ass:rect(r.ax, r.ay, r.bx, r.by, {
-				color = '000000', radius = btn / 2, opacity = (hv and 0.45 or PILL_OPACITY) * visibility * p,
-			})
 			-- circle arrow with "5" inside, drawn the same way as the big skip flash (golive.lua)
-			local fs = btn * 0.78
+			local fs = btn * (hv and 0.98 or 0.92) -- (no box behind; a touch bigger on hover)
 			local al = string.format('%02X', round(255 - 255 * visibility * p))
 			local st = string.format('\\bord%.2f\\shad0\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&', options.text_border * state.scale, fg, bg, al, al)
 			ass:new_event()
 			ass:append(string.format('{\\rDefault\\an5\\pos(%.1f,%.1f)%s%s\\fnMaterialIconsRound-Regular\\fs%.1f}replay', bx, cy, st, b[1] > 0 and '\\fry180' or '', fs))
 			ass:new_event()
-			ass:append(string.format('{\\rDefault\\an5\\pos(%.1f,%.1f)%s\\fnArial\\b1\\fs%.1f}5', bx, cy + fs * 0.06, st, fs * 0.26))
+			ass:append(string.format('{\\rDefault\\an5\\pos(%.1f,%.1f)%s\\fnVerdana\\b1\\fs%.1f}5', bx, cy + fs * 0.05, st, fs * 0.32))
 			if p > 0.9 then
 				cursor:zone('primary_click', r, function() mp.command('script-binding ' .. b[3]) end)
 				if hv then ass:tooltip({ax = r.ax, ay = self.ay, bx = r.bx, by = self.by}, b[4]) end

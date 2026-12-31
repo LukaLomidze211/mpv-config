@@ -1,19 +1,22 @@
-# personal data mpv and the scripts create while you watch - never upload these
-watch_later/
+# personal data mpv and the scripts create while you use them - never upload these
 cache/
-mpv.log
+watch_later/
 *.log
+*-debug.txt
 recent-shows.json
-show-volume.json
-quickpanel.json
 last-watched.txt
-input.conf.original
+links.json
+quickpanel.json
+show-volume.json
+sub-pos.json
+sub-pos.txt
+subcaps.txt
+subdual.txt
+subtrans-bg.txt
+cast-view.txt
+trakt-login.json
+twitchchat-settings.json
+twitchchat-state.txt
+livevod-streamlink.txt
+*.before-*
 *.bak
-screenshots/mpv-shot*
-
-# fonts you add yourself (trial / paid fonts can't be shared); the ones this setup needs are listed below
-fonts/*
-!fonts/uosc_icons.otf
-!fonts/uosc_textures.ttf
-!fonts/UrbanistSub-Regular.ttf
-!fonts/UrbanistSub-Bold.ttf

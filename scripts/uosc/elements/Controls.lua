@@ -201,6 +201,10 @@ function Controls:init_options()
 			local element = TimeDisplay:new({anchor_id = 'controls', render_order = self.render_order, mode = kind})
 			table_assign(control, {element = element, sizing = 'static', scale = 1, ratio = tonumber(params[1]) or 2.8})
 			element.control = control -- width follows the text
+		elseif kind == 'quality' then -- custom: "1080p60" (streams)
+			local element = TimeDisplay:new({anchor_id = 'controls', render_order = self.render_order, mode = 'quality'})
+			table_assign(control, {element = element, sizing = 'static', scale = 1, ratio = tonumber(params[1]) or 2.8})
+			element.control = control -- width follows the text
 		elseif kind == 'behind' then -- custom: "-0:04" behind live (streams)
 			local element = TimeDisplay:new({anchor_id = 'controls', render_order = self.render_order, mode = 'behind'})
 			table_assign(control, {element = element, sizing = 'static', scale = 1, ratio = tonumber(params[1]) or 2.8})
@@ -313,7 +317,9 @@ end
 
 function Controls:get_visibility()
 	-- custom: controls sit below the timeline, so don't hide them while it's hovered
-	return Elements:v('speed', 'dragging') and 1 or Element.get_visibility(self)
+	-- (and while the volume pop-up is open / being dragged, so it doesn't vanish under the mouse)
+	return (Elements:v('speed', 'dragging') or Elements:v('volume_control', 'expanded') or Elements:v('volume_control', 'pressed')) and 1
+		or Element.get_visibility(self)
 end
 
 function Controls:update_dimensions()

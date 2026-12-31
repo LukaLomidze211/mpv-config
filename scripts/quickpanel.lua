@@ -8,6 +8,27 @@
 -- 2) Help sheet (H / F1, or "Shortcuts" in the panel): every key and button explained; click a key to change it.
 -- 3) Audio menu (audio button): just the audio tracks / languages.
 local utils = require "mp.utils"
+do local m = require "mp.utils" local fj = m.format_json m.format_json = function(v) return (fj(v)) end end -- (one result on every mpv version)
+
+-- Which extras are set up on this PC (they need a free key in script-opts/*.conf - see EXTRAS.md).
+-- Features that aren't set up are simply not shown.
+local function conf_value(file, key)
+    local f = io.open(mp.command_native({ "expand-path", "~~/script-opts/" .. file .. ".conf" }), "r")
+    if not f then return "" end
+    local v = ""
+    for line in f:lines() do
+        local k, x = line:match("^%s*([%w_%-]+)%s*=%s*(.-)%s*$")
+        if k == key then v = x end
+    end
+    f:close()
+    return v
+end
+local READY = {
+    translate = conf_value("subtrans", "gemini_key") ~= "",  -- AI subtitle translation (Google Gemini)
+    download = conf_value("opensubs", "api_key") ~= "",      -- subtitle downloads (OpenSubtitles)
+    cast = conf_value("trakt", "client_id") ~= "",           -- cast panel, posters, ratings (Trakt)
+}
+local TR_LANG = conf_value("subtrans", "language") ~= "" and conf_value("subtrans", "language") or "Georgian"
 
 local function osd_width()
     local _, _, aspect = mp.get_osd_size()
@@ -25,7 +46,11 @@ local function rrect(x1, y1, x2, y2, r)
         x1 + r, y2, x1 + k, y2, x1, y2 - k, x1, y2 - r, x1, y1 + r, x1, y1 + k, x1 + k, y1, x1 + r, y1)
 end
 -- panel font
-local FONT = "Verdana"
+local FONT = (function() -- custom: the whole player uses one font: osd-font in mpv.conf
+    local f = mp.get_property("options/osd-font") or ""
+    if f == "" or f == "sans-serif" then return "Verdana" end
+    return f
+end)()
 local function shape(path, fill, fill_a, edge, edge_a, bord)
     -- fill and outline are two separate layers: a border on a see-through fill overlaps it along
     -- the inside of the edge, which showed up as a faint inner ring / speckles on the buttons
@@ -117,6 +142,22 @@ local function apply_accent(rgb)
     mp.commandv("change-list", "script-opts", "append", "uosc-color=foreground=" .. rgb)
 end
 apply_accent(prefs.accent or "FFFFFF")
+-- subtitle colour + look (Classic / Glow / Neon / Shadow), remembered
+local OUTLINE_COLOR = mp.get_property("sub-outline-color") and "sub-outline-color" or "sub-border-color"
+function apply_sub_look()
+    local c = prefs.sub_color or "FFFFFF"
+    local look = prefs.sub_look or "classic"
+    local text, edge, blur, shadow, shadow_col = c, "000000", 0, 0, "#80000000"
+    if look == "glow" then text, edge, blur = "FFFFFF", c, 5 -- white letters, soft coloured glow
+    elseif look == "neon" then text, edge, blur, shadow = c, c, 7, 1.5 -- coloured letters + same-colour glow
+    elseif look == "shadow" then blur, shadow, shadow_col = 1, 3, "#B0000000" end -- soft drop shadow
+    mp.set_property("sub-color", "#" .. text)
+    mp.set_property(OUTLINE_COLOR, "#" .. edge)
+    mp.set_property_number("sub-blur", blur)
+    mp.set_property_number("sub-shadow-offset", shadow)
+    mp.set_property("sub-shadow-color", shadow_col)
+end
+if prefs.sub_color or prefs.sub_look then apply_sub_look() end
 local function set_accent(rgb)
     prefs.accent = rgb save_prefs()
     apply_accent(rgb)
@@ -183,6 +224,94 @@ local SCOPE_ROW = { kind = "choice", label = "Save for", icon = "save", options 
     { "All videos", function() mp.commandv("script-message-to", "showvolume", "scope", "all") mp.set_property_native("user-data/preset-scope", "all") end, function() return scope_is("all") end, "video_library" },
 } }
 
+-- which bottom-bar buttons show (Settings > Buttons); uosc.conf hides a button while user-data/hide-<key> is true
+local BUTTONS = {
+    { "prevnext", "Previous / Next", "skip_next" }, { "volume", "Volume", "volume_up" }, { "startover", "Start Over", "replay" },
+    { "chapters", "Chapters", "format_list_bulleted" }, { "episodes", "Episode List", "video_library" }, { "subs", "Subtitles", "subtitles" },
+    { "audio", "Audio", "graphic_eq" }, { "cast", "Cast", "groups" }, { "chat", "Twitch Chat", "chat" },
+    { "comments", "YouTube Comments", "comment" }, { "rewind", "Rewind / Back to Live", "history" }, { "fullscreen", "Fullscreen", "crop_free" },
+}
+-- Each kind of video has its own set: which buttons apply to it, and which are on by default.
+-- Your changes are saved per kind (prefs.btn[kind][key] = true/false).
+local BTN_KINDS = {
+    { "movie", "Movie", { "prevnext", "volume", "episodes", "subs", "audio", "cast", "fullscreen" },
+      { volume = true, subs = true, audio = true, cast = true, fullscreen = true } },
+    { "show", "Show", { "prevnext", "volume", "episodes", "subs", "audio", "cast", "fullscreen" },
+      { prevnext = true, volume = true, episodes = true, subs = true, audio = true, cast = true, fullscreen = true } },
+    { "youtube", "YouTube", { "prevnext", "volume", "startover", "chapters", "subs", "comments", "fullscreen" },
+      { volume = true, chapters = true, comments = true, fullscreen = true } },
+    { "stream", "Stream", { "volume", "chat", "rewind", "fullscreen" },
+      { volume = true, chat = true, rewind = true, fullscreen = true } },
+    { "vod", "VOD", { "volume", "startover", "chat", "rewind", "fullscreen" },
+      { volume = true, chat = true, fullscreen = true } },
+}
+if not READY.cast then
+    for _, kd in ipairs(BTN_KINDS) do
+        for i = #kd[3], 1, -1 do if kd[3][i] == "cast" then table.remove(kd[3], i) end end
+    end
+end
+local BTN_INFO, KIND_OF = {}, {}
+for _, b in ipairs(BUTTONS) do BTN_INFO[b[1]] = b end
+for _, kd in ipairs(BTN_KINDS) do KIND_OF[kd[1]] = kd end
+prefs.btn = type(prefs.btn) == "table" and prefs.btn or {}
+local function btn_on(kind, key)
+    local kd = KIND_OF[kind]
+    local mine = prefs.btn[kind]
+    if mine and mine[key] ~= nil then return mine[key] end
+    return kd[4][key] == true
+end
+-- what's playing now
+local function current_kind()
+    if mp.get_property_native("user-data/live") then return "stream" end
+    if mp.get_property_native("user-data/twitch-vod") or mp.get_property_native("user-data/live-vod") or mp.get_property_native("user-data/vod-live") then return "vod" end
+    local path = mp.get_property("path") or ""
+    if path:match("twitch%.tv/videos/") then return "vod" end
+    if path:match("twitch%.tv/") then return "stream" end
+    if path:match("^%a+://") then return "youtube" end
+    return mp.get_property_native("user-data/preset-kind") == "show" and "show" or "movie"
+end
+local now_kind = "movie"
+local function apply_buttons()
+    now_kind = current_kind()
+    local kd = KIND_OF[now_kind]
+    local applies = {}
+    for _, key in ipairs(kd[3]) do applies[key] = true end
+    for _, b in ipairs(BUTTONS) do
+        mp.set_property_native("user-data/hide-" .. b[1], not (applies[b[1]] and btn_on(now_kind, b[1])))
+    end
+end
+apply_buttons()
+for _, pr in ipairs({ "path", "user-data/live", "user-data/twitch-vod", "user-data/live-vod", "user-data/vod-live", "user-data/preset-kind" }) do
+    mp.observe_property(pr, "native", function() apply_buttons() end)
+end
+local edit_kind = nil -- the kind shown in Settings > Buttons (the one playing, until you pick another)
+local BTN_TAB = nil
+local function button_rows()
+    local kind = edit_kind or now_kind
+    local rows = {}
+    -- which kind you're setting up
+    local opts = {}
+    for _, kd in ipairs(BTN_KINDS) do
+        opts[#opts + 1] = { kd[2] .. (kd[1] == now_kind and " •" or ""),
+            function() edit_kind = kd[1] if BTN_TAB then BTN_TAB.rows = button_rows() end end,
+            function() return kd[1] == (edit_kind or now_kind) end }
+    end
+    rows[1] = { kind = "choice", label = "Buttons for", icon = "category", options = opts }
+    local cur
+    for i, key in ipairs(KIND_OF[kind][3]) do
+        local b = BTN_INFO[key]
+        if (i - 1) % 4 == 0 then cur = { kind = "toggles", items = {} } rows[#rows + 1] = cur end
+        cur.items[#cur.items + 1] = { label = b[2], icon = b[3],
+            get = function() return btn_on(kind, key) end,
+            set = function(v)
+                prefs.btn[kind] = prefs.btn[kind] or {}
+                prefs.btn[kind][key] = v save_prefs()
+                apply_buttons()
+            end }
+    end
+    return rows
+end
+
 -- rows: slider = {prop, label, min, max, step(fn), fmt, zero}, choice = {label, options}
 local TABS = {
     { name = "Sync", icon = "sync", rows = {
@@ -209,6 +338,37 @@ local TABS = {
               get = function() return mp.get_property_bool("sub-bold") end,
               set = function(v) prefs.sub_bold = v save_prefs() mp.set_property_bool("sub-bold", v) if open then draw() end end },
         } },
+        -- (2nd row: 7 switches don't fit in one)
+        { kind = "toggles", items = {
+            { label = "Capital letters", icon = "text_fields",
+              get = function() return mp.get_property_native("user-data/sub-caps") == true end,
+              set = function(v)
+                  mp.set_property_native("user-data/sub-caps", v) -- (shows right away; subcaps.lua does the rest)
+                  mp.commandv("script-message-to", "subcaps", "set", v and "on" or "off")
+                  if open then draw() end
+              end },
+            -- each subtitle with its Georgian translation right above it (Alt+G)
+            { label = "Dual subtitles: Original + " .. TR_LANG, icon = "translate", needs = "translate",
+              get = function() return mp.get_property_native("user-data/sub-dual") == true end,
+              set = function(v) mp.commandv("script-message-to", "subtrans", "dual", v and "on" or "off") end },
+            -- a translation that's still going carries on after the player is closed
+            { label = "Keep Translating After Closing", icon = "autorenew", needs = "translate",
+              get = function() return mp.get_property_native("user-data/subtrans-bg") ~= false end,
+              set = function(v)
+                  mp.set_property_native("user-data/subtrans-bg", v)
+                  mp.commandv("script-message-to", "subtrans", "background", v and "on" or "off")
+                  if open then draw() end
+              end },
+        } },
+        -- subtitle text colour: the same swatches as the player colour (plain subtitles; styled
+        -- anime subtitles keep their own colours)
+        { kind = "colors", label = "Subtitle colour", icon = "format_color_text",
+          get = function() return prefs.sub_color or "FFFFFF" end,
+          set = function(rgb) prefs.sub_color = rgb save_prefs() apply_sub_look() end,
+          -- the look (Classic / Glow / Neon / Shadow) is the button at the end of the row: click = next look
+          looks = { { "classic", "Classic" }, { "glow", "Glow" }, { "neon", "Neon" }, { "shadow", "Shadow" } },
+          look_get = function() return prefs.sub_look or "classic" end,
+          look_set = function(v) prefs.sub_look = v save_prefs() apply_sub_look() end },
         -- only shows while the dark-box switch above is on
         { kind = "slider", prop = "user-data/sub-box-opacity", label = "Dark box opacity", icon = "opacity", min = 0, max = 100, zero = 60,
           step = function() return 5 end, fmt = function(v) return F(v) .. "%" end, typed = true, int = true,
@@ -218,8 +378,10 @@ local TABS = {
         { kind = "slider", prop = OUTLINE_PROP, label = "Letter outline", icon = "line_weight", min = 0, max = 8, zero = OUTLINE_DEFAULT,
           step = function() return 0.5 end, fmt = function(v) return string.format("%.1f", v) end, typed = true },
         { kind = "choice", action = true, label = "Subtitle file", icon = "attach_file", options = {
-            { "Add subtitles", function() mp.command("script-message-to quickpanel add-subs") end, function() return false end, "note_add" },
+            { "Add", function() mp.command("script-message-to quickpanel add-subs") end, function() return false end, "note_add" },
             { "Choose", function() mp.command("script-message-to quickpanel subs-menu") end, function() return false end, "format_list_bulleted" },
+            { "Download", function() if open then close() end mp.command("script-binding opensubs/search") end, function() return false end, "download", needs = "download" },
+            { "Translate", function() if open then close() end mp.command("script-binding subtrans/translate") end, function() return false end, "translate", needs = "translate" },
         } },
         { kind = "choice", action = true, label = "Font", icon = "font_download", options = {
             { function() return font_short() end, function() mp.command("script-message-to quickpanel font-menu") end, function() return false end, "text_fields" },
@@ -262,8 +424,29 @@ local TABS = {
             { "2×", function() mp.set_property_number("speed", 2) end, function() return speed_is(2) end },
         } },
         { kind = "colors", label = "Player colour", icon = "palette" },
+        -- how "Add subtitles" / "Add font" let you pick the file
+        { kind = "choice", label = "File picker", icon = "folder_open", options = {
+            { "mpv", function() prefs.picker = "mpv" save_prefs() if open then draw() end end, function() return prefs.picker ~= "windows" end },
+            { "Windows", function() prefs.picker = "windows" save_prefs() if open then draw() end end, function() return prefs.picker == "windows" end },
+        } },
     } },
+    -- switch bottom-bar buttons on / off (hover a switch to see which button it is)
+    { name = "Buttons", icon = "smart_button", rows = button_rows() },
 }
+BTN_TAB = TABS[#TABS]
+-- (extras that aren't set up: their switches and buttons are left out)
+for _, tb in ipairs(TABS) do
+    for _, row in ipairs(tb.rows) do
+        for _, key in ipairs({ "items", "options" }) do
+            if type(row[key]) == "table" then
+                for i = #row[key], 1, -1 do
+                    local need = row[key][i].needs
+                    if need and not READY[need] then table.remove(row[key], i) end
+                end
+            end
+        end
+    end
+end
 local function reset_tab(t)
     if t.name == "Sync" then mp.set_property_number("sub-delay", 0) mp.set_property_number("audio-delay", 0)
     elseif t.name == "Subtitles" then mp.set_property_number("sub-scale", 1) mp.set_property_bool("sub-visibility", true)
@@ -271,7 +454,12 @@ local function reset_tab(t)
         mp.set_property_number("video-zoom", 0) mp.set_property_number("video-pan-x", 0) mp.set_property_number("video-pan-y", 0)
         mp.set_property_number("brightness", 0)
         mp.set_property("video-aspect-override", "no") mp.set_property_number("video-rotate", 0) crop_now = nil crop_to(nil)
-    elseif t.name == "Player" then mp.set_property_number("speed", 1) end
+    elseif t.name == "Player" then mp.set_property_number("speed", 1)
+    elseif t.name == "Buttons" then
+        prefs.btn[edit_kind or now_kind] = nil save_prefs() -- (back to the defaults for this kind)
+        apply_buttons()
+        t.rows = button_rows()
+    end
 end
 
 ---------------------------------------------------------------- panel state + drawing
@@ -416,7 +604,8 @@ local function spread(natural, room)
     for _, w in ipairs(natural) do sum = sum + w mx = math.max(mx, w) end
     local out = {}
     for i, w in ipairs(natural) do
-        out[i] = (mx * n <= room) and room / n or w + math.max(0, room - sum) / n
+        -- (too wide all together: everything shrinks to fit instead of running out of the panel)
+        out[i] = (mx * n <= room) and room / n or (sum > room and w * room / sum) or w + math.max(0, room - sum) / n
     end
     return out
 end
@@ -427,7 +616,7 @@ local function segmented(o, id, x, y, opts, room)
     local widths = spread(nat, room - 6)
     local total = 0
     for _, w in ipairs(widths) do total = total + w end
-    o[#o + 1] = shape(rrect(x, y, x + total + 6, y + h, RAD + 2), "000000", "90", "FFFFFF", "D8", 1)
+    o[#o + 1] = shape(rrect(x, y, x + total + 6, y + h, RAD + 2), "000000", "90", ACC, "C0", 1)
     local cx, sel = x + 3, nil
     local pos = {}
     for i, op in ipairs(opts) do
@@ -479,20 +668,11 @@ draw = function()
     local px, py = F(W - pw - 24), F(720 - h - 70 + (1 - k) * 16) -- bottom right, above the control bar; slides up when opening
     geo.panel = { px, py, px + pw, py + h }
     local o = {}
-    -- glass card: soft shadow, darker towards the bottom, a faint light line along the top edge
-    local R = 14
-    o[#o + 1] = string.format("{\\an7\\pos(0,0)\\blur14\\shad0\\bord0\\1c&H000000&\\1a&H70&\\p1}%s{\\p0}", rrect(px - 2, py + 4, px + pw + 2, py + h + 10, R + 4))
-    local bands = 16
-    for i = 0, bands - 1 do
-        local y1, y2 = py + F(h * i / bands), py + F(h * (i + 1) / bands)
-        local a = string.format("%02X", F(0x48 - (0x48 - 0x20) * i / (bands - 1))) -- 72% -> 87% dark
-        o[#o + 1] = string.format("{\\an7\\pos(0,0)\\clip(%d,%d,%d,%d)\\shad0\\bord0\\1c&H141414&\\1a&H%s&\\p1}%s{\\p0}",
-            px - 1, y1, px + pw + 1, y2, a, rrect(px, py, px + pw, py + h, R))
-    end
+    -- same look as the title card: see-through dark box with an outline in the player colour
+    local R = 12
+    o[#o + 1] = string.format("{\\an7\\pos(0,0)\\blur10\\shad0\\bord0\\1c&H000000&\\1a&HA0&\\p1}%s{\\p0}", rrect(px - 2, py + 3, px + pw + 2, py + h + 8, R + 3))
     local edge = rrect(px, py, px + pw, py + h, R)
-    o[#o + 1] = string.format("{\\an7\\pos(0,0)\\blur0.4\\shad0\\bord1\\1a&HFF&\\3c&HFFFFFF&\\3a&HC8&\\p1}%s{\\p0}", edge)
-    o[#o + 1] = string.format("{\\an7\\pos(0,0)\\clip(%d,%d,%d,%d)\\blur0.6\\shad0\\bord1\\1a&HFF&\\3c&HFFFFFF&\\3a&H60&\\p1}%s{\\p0}",
-        px + 12, py - 2, px + pw - 12, py + 3, edge)
+    o[#o + 1] = shape(edge, "000000", "88", ACC, "40", 1.6)
     -- header: title, then Shortcuts / Reset / Close as icons (name shows on hover)
     o[#o + 1] = glyph(px + 30, py + 30, "settings", 24, "FFFFFF")
     o[#o + 1] = text(px + 50, py + 30, 4, "Settings", 20, true)
@@ -507,7 +687,7 @@ draw = function()
     head("help", px + pw - 110, "keyboard", "Shortcuts (H)", function() mp.command("script-binding quickpanel/help") end)
     -- tabs: one even row in a dark track, the white pill glides to the chosen tab
     local ty1, ty2 = py + 58, py + 94
-    o[#o + 1] = shape(rrect(px + 16, ty1, px + pw - 16, ty2, RAD + 2), "000000", "90")
+    o[#o + 1] = shape(rrect(px + 16, ty1, px + pw - 16, ty2, RAD + 2), "000000", "90", ACC, "C0", 1)
     local n = #TABS
     local tabw = (pw - 32 - 8 - (n - 1) * 4) / n
     local pill = A("tabx", px + 20 + (tab - 1) * (tabw + 4), 18, 0.3)
@@ -528,7 +708,7 @@ draw = function()
     -- rows, each in its own card
     local y = py + 116
     local function card(y1, y2)
-        o[#o + 1] = shape(rrect(px + 10, y1, px + pw - 10, y2, 10), "FFFFFF", "F2", "FFFFFF", "E4", 1)
+        o[#o + 1] = shape(rrect(px + 10, y1, px + pw - 10, y2, 10), "000000", "A0", ACC, "B4", 1.2)
     end
     local cx0 = px + 150 -- where the options start
     local bubble = nil
@@ -544,25 +724,40 @@ draw = function()
             y = y + 48
         elseif row.kind == "toggles" then
             -- switches side by side, each with its icon (name on hover)
-            local n = #row.items
+            -- (4 columns at least, so a short row lines up with the one above it)
+            local n = math.max(#row.items, 4)
             local seg = (pw - 40) / n
             for ti, it in ipairs(row.items) do
                 local x1 = px + 20 + (ti - 1) * seg
                 if ti > 1 then o[#o + 1] = shape(rect(x1 - 1, y - 2, x1, y + 30), "FFFFFF", "D8") end
                 -- icon with its switch right next to it, the pair centred in its part of the row
-                local sx = x1 + (seg - (28 + 8 + 46)) / 2
+                local pairw = math.min(82, seg - 6)
+                local sx = x1 + (seg - pairw) / 2
                 row_icon(o, id .. "i" .. ti, sx, y + 14, it)
                 local on = it.get() and true or false
-                toggle(o, id .. "t" .. ti, sx + 36, y + 14, on)
+                toggle(o, id .. "t" .. ti, sx + pairw - 46, y + 14, on)
                 act[id .. "t" .. ti] = function() it.set(not on) end
             end
             y = y + 48
         elseif row.kind == "colors" then
             row_icon(o, id .. "i", px + 20, y + 14, row)
             local x0, room = px + 56, pw - 56 - 20
-            local n = #ACCENTS
-            local cur = prefs.accent or "FFFFFF"
-            for ci, c in ipairs(ACCENTS) do
+            if row.looks then -- look button at the right end
+                local cur_look = row.look_get()
+                local label, nxt = "Classic", row.looks[1][1]
+                for li, l in ipairs(row.looks) do
+                    if l[1] == cur_look then label = l[2] nxt = row.looks[li % #row.looks + 1][1] end
+                end
+                local bw = label_w(label, "auto_awesome") + 30
+                local bid = id .. "look"
+                button(o, bid, { px + pw - 20 - bw, y - 1, px + pw - 20, y + 29 }, label, "auto_awesome")
+                act[bid] = function() row.look_set(nxt) if open then draw() end end
+                room = room - bw - 10
+            end
+            local pal = row.palette or ACCENTS
+            local n = #pal
+            local cur = row.get and row.get() or prefs.accent or "FFFFFF"
+            for ci, c in ipairs(pal) do
                 local cx = x0 + room * (ci - 0.5) / n
                 local cid = id .. "c" .. ci
                 geo[cid] = { cx - 15, y, cx + 15, y + 28 }
@@ -573,7 +768,7 @@ draw = function()
                 o[#o + 1] = shape(rrect(cx - rr, y + 14 - rr, cx + rr, y + 14 + rr, rr), bgr(c[2]), "00", "000000", "70", 1)
                 if on then o[#o + 1] = glyph(cx, y + 14, "check", 16, "000000") end
                 if f > 0.01 then tips[#tips + 1] = { cx, y + 33, c[1], f } end
-                act[cid] = function() set_accent(c[2]) end
+                act[cid] = function() if row.set then row.set(c[2]) else set_accent(c[2]) end if open then draw() end end
             end
             y = y + 48
         elseif row.kind == "choice" and row.action then
@@ -643,8 +838,9 @@ draw = function()
                 o[#o + 1] = string.format("{\\an7\\pos(0,0)\\blur5\\shad0\\bord0\\1c&H%s&\\1a&HA8&\\p1}%s{\\p0}", ACC, rrect(a1, cy - 6, a2, cy + 6, 6))
                 o[#o + 1] = shape(rrect(a1, cy - 4, a2, cy + 4, 4), ACC, "00")
             end
-            local kr = 8 + 2 * sh
-            o[#o + 1] = shape(rrect(kx - kr, cy - kr, kx + kr, cy + kr, kr), ACC, "00", "000000", "60", 1.5)
+            -- handle: a slim upright line (thicker/taller on hover or drag)
+            local kw, kh = 2 + sh, 10 + 2 * sh
+            o[#o + 1] = shape(rrect(kx - kw, cy - kh, kx + kw, cy + kh, kw), ACC, "00", "000000", "60", 1)
             if dragging == ri then bubble = { kx, cy - 14, row.fmt(v) } end
             y = y + 48
         end
@@ -768,6 +964,8 @@ end
 
 local saved_dragging = nil
 local function open_panel()
+    -- Buttons tab: start on the kind that's playing
+    edit_kind = nil apply_buttons() BTN_TAB.rows = button_rows()
     open = true
     anim = { open = { v = 0, t = mp.get_time() } } -- fade + slide in
     -- mpv moves the whole window when you drag on the video; that fought the sliders
@@ -790,56 +988,123 @@ close = function()
     if saved_dragging then mp.set_property("window-dragging", saved_dragging) saved_dragging = nil end
 end
 mp.add_key_binding(nil, "settings", function() if open then close() else open_panel() end end)
+mp.register_script_message("close-panel", function() if open then close() end end) -- (opensubs.lua: list opens on its own)
 
 ---------------------------------------------------------------- subtitles: add file, font
 -- file browser in the player's own menu style (folders + only the files that fit)
 local SUB_EXT = {} for e in ("srt ass ssa vtt sub sup idx smi txt lrc mks"):gmatch("%S+") do SUB_EXT[e] = true end
 local FONT_EXT = { ttf = true, otf = true, ttc = true }
 local browse_open = false
+local browse_dir, browse_kind = "", "fonts"
+local browse_sort = prefs and prefs.browse_sort or "date"
 local function browse(kind, dir)
     local exts = kind == "subs" and SUB_EXT or FONT_EXT
     local items = {}
     local function msg(...) return { "script-message-to", "quickpanel", ... } end
-    if dir == "" then -- "This PC": the drives
+    browse_dir, browse_kind = dir, kind
+    if dir == "" then -- start page: the usual places, the video's own folder, then the drives
+        local home = os.getenv("USERPROFILE") or "C:\\Users"
+        local places = {}
+        local path = mp.get_property("path", "")
+        if path ~= "" and path ~= "-" and not path:match("^%a+://") then
+            places[#places + 1] = { "This Video's Folder", (utils.split_path(path)), "movie" }
+        end
+        places[#places + 1] = { "Downloads", utils.join_path(home, "Downloads"), "download" }
+        places[#places + 1] = { "Desktop", utils.join_path(home, "Desktop"), "desktop_windows" }
+        places[#places + 1] = { "Documents", utils.join_path(home, "Documents"), "description" }
+        if kind ~= "subs" then
+            places[#places + 1] = { "mpv Fonts Folder", mp.command_native({ "expand-path", "~~/fonts" }), "font_download" }
+        end
+        for _, pl in ipairs(places) do
+            if utils.readdir(pl[2]) then
+                items[#items + 1] = { title = pl[1], hint = pl[2], icon = pl[3], bold = true, value = msg("browse-to", kind, pl[2]) }
+            end
+        end
         for c in ("CDEFGHIJKLMNOPQRSTUVWXYZ"):gmatch(".") do
-            if utils.readdir(c .. ":\\") then items[#items + 1] = { title = c .. ":", hint = "drive", bold = true, value = msg("browse", kind, c .. ":\\") } end
+            if utils.readdir(c .. ":\\") then
+                items[#items + 1] = { title = c .. ":", hint = "Drive", icon = "hard_drive", bold = true, value = msg("browse-to", kind, c .. ":\\") }
+            end
         end
     else
         local parent = dir:match("^(.*[\\/])[^\\/]+[\\/]?$") or ""
         if dir:match("^%a:[\\/]?$") then parent = "" end
-        items[#items + 1] = { title = "..", hint = "back", value = msg("browse", kind, parent) }
-        local dirs = utils.readdir(dir, "dirs") or {}
-        local files = utils.readdir(dir, "files") or {}
-        table.sort(dirs, function(x, y) return x:lower() < y:lower() end)
-        table.sort(files, function(x, y) return x:lower() < y:lower() end)
-        for _, d in ipairs(dirs) do
+        items[#items + 1] = { title = "Places", hint = "Downloads, Desktop, drives…", icon = "home", value = msg("browse-to", kind, "") }
+        items[#items + 1] = { title = "Up One Folder", hint = "Backspace", icon = "arrow_upward", value = msg("browse-to", kind, parent) }
+        local sorts = { date = "Date (Newest First)", oldest = "Date (Oldest First)", name = "Name (A-Z)", zname = "Name (Z-A)" }
+        local order = { "date", "oldest", "name", "zname" }
+        local sort_items = {}
+        for _, k in ipairs(order) do
+            sort_items[#sort_items + 1] = { title = sorts[k], active = browse_sort == k, icon = browse_sort == k and "check" or nil,
+                value = msg("browse-sort", k) }
+        end
+        items[#items + 1] = { title = "Sort", hint = sorts[browse_sort], icon = "sort", items = sort_items }
+        local dirs, files = {}, {}
+        for _, d in ipairs(utils.readdir(dir, "dirs") or {}) do
             if not d:match("^%$") and not d:match("^%.") then
-                items[#items + 1] = { title = d .. " \\", bold = true, value = msg("browse", kind, utils.join_path(dir, d)) }
+                local info = utils.file_info(utils.join_path(dir, d))
+                dirs[#dirs + 1] = { name = d, t = info and info.mtime or 0 }
             end
         end
-        local found = 0
-        for _, f in ipairs(files) do
+        for _, f in ipairs(utils.readdir(dir, "files") or {}) do
             local ext = (f:match("%.([^%.]+)$") or ""):lower()
             if exts[ext] then
-                found = found + 1
-                items[#items + 1] = { title = f, hint = ext, value = msg("pick", kind, utils.join_path(dir, f)) }
+                local info = utils.file_info(utils.join_path(dir, f))
+                files[#files + 1] = { name = f, ext = ext, t = info and info.mtime or 0 }
             end
+        end
+        local function cmp(x, y)
+            if browse_sort == "date" then if x.t ~= y.t then return x.t > y.t end
+            elseif browse_sort == "oldest" then if x.t ~= y.t then return x.t < y.t end
+            elseif browse_sort == "zname" then return x.name:lower() > y.name:lower() end
+            return x.name:lower() < y.name:lower()
+        end
+        table.sort(dirs, cmp)
+        table.sort(files, cmp)
+        local function day(t) return t > 0 and os.date("%d %b %Y", t) or nil end
+        for _, d in ipairs(dirs) do
+            items[#items + 1] = { title = d.name, hint = day(d.t), icon = "folder", bold = true, value = msg("browse-to", kind, utils.join_path(dir, d.name)) }
+        end
+        local found = #files
+        for _, f in ipairs(files) do
+            items[#items + 1] = { title = f.name, hint = (day(f.t) and (day(f.t) .. "  ·  ") or "") .. f.ext, value = msg("pick", kind, utils.join_path(dir, f.name)) }
         end
         if found == 0 and #dirs == 0 then items[#items + 1] = { title = kind == "subs" and "No subtitle files here" or "No font files here", muted = true, selectable = false } end
     end
-    local data = utils.format_json({ type = "qp-browse", title = kind == "subs" and "Add subtitles" or "Add a font",
-        footnote = dir ~= "" and dir or "This PC", keep_open = true, items = items })
+    -- callback mode: Backspace / mouse back = up one folder (instead of falling through to other menus)
+    -- a new id per folder: the search, scroll and selection start fresh in every folder
+    local data = utils.format_json({ type = "qp-browse", id = "qp-browse " .. dir .. " " .. browse_sort, title = kind == "subs" and "Add Subtitles" or "Add a Font",
+        footnote = dir ~= "" and dir or "Places", keep_open = true, items = items, callback = { "quickpanel", "browse-event" } })
     if browse_open then mp.commandv("script-message-to", "uosc", "update-menu", data)
     else
         browse_open = true
         mp.commandv("script-message-to", "uosc", "open-menu", data)
     end
 end
+mp.register_script_message("browse-event", function(json)
+    local e = utils.parse_json(json or "") or {}
+    if e.type == "activate" and type(e.value) == "table" then
+        local up = table.unpack or unpack
+        mp.commandv(up(e.value))
+    elseif e.type == "back" then
+        if browse_dir == "" then
+            mp.commandv("script-message-to", "uosc", "close-menu", "qp-browse")
+        else
+            local parent = browse_dir:match("^(.*[\\/])[^\\/]+[\\/]?$") or ""
+            if browse_dir:match("^%a:[\\/]?$") then parent = "" end
+            browse(browse_kind, parent)
+        end
+    end
+end)
 local function close_browse()
     browse_open = false
     mp.commandv("script-message-to", "uosc", "close-menu", "qp-browse")
 end
-mp.register_script_message("browse", function(kind, dir) browse(kind, dir) end)
+mp.register_script_message("browse-to", function(kind, dir) browse(kind, dir) end)
+mp.register_script_message("browse-sort", function(k)
+    browse_sort = k
+    if prefs then prefs.browse_sort = k save_prefs() end
+    browse(browse_kind, browse_dir)
+end) -- (not "browse": that name is the Episodes & Chapters key below)
 -- uosc closed it (Esc / click outside): next time open a fresh one
 mp.observe_property("user-data/uosc/menu/type", "native", function(_, t) if t ~= "qp-browse" then browse_open = false end end)
 
@@ -867,21 +1132,45 @@ mp.register_script_message("pick", function(kind, path)
         use_font_file(path)
     end
 end)
+-- the normal Windows "Open" window (File picker: Windows), on top of mpv
+local function windows_pick(kind, dir, done)
+    local filter = kind == "subs" and "Subtitles (*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup)|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup|All files (*.*)|*.*"
+        or "Fonts (*.ttf;*.otf;*.ttc)|*.ttf;*.otf;*.ttc|All files (*.*)|*.*"
+    local ps = "Add-Type -AssemblyName System.Windows.Forms; "
+        .. "$o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false}; "
+        .. "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '" .. (kind == "subs" and "Add Subtitles" or "Add a Font") .. "'; "
+        .. "$d.Filter = '" .. filter .. "'; $d.InitialDirectory = '" .. dir:gsub("'", "''") .. "'; "
+        .. "if ($d.ShowDialog($o) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileName }"
+    mp.command_native_async({ name = "subprocess", capture_stdout = true, playback_only = false,
+        args = { "powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps } }, function(ok, res)
+        local path = ok and res and res.stdout and res.stdout:gsub("^%s+", ""):gsub("%s+$", "") or ""
+        if path ~= "" then done(path) end
+    end)
+end
+
 mp.register_script_message("add-subs", function()
     if open then close() end
     browse_open = false
     local path = mp.get_property("path", "")
     local dir = (not path:match("^%a+://") and path ~= "" and path ~= "-") and utils.split_path(path) or (os.getenv("USERPROFILE") or "C:\\")
+    if prefs.picker == "windows" then
+        windows_pick("subs", dir, function(p) mp.commandv("script-message-to", "quickpanel", "pick", "subs", p) end)
+        return
+    end
     browse("subs", dir)
 end)
 mp.register_script_message("subs-menu", function()
     if open then close() end
-    mp.command("script-binding uosc/subtitles")
+    mp.command("script-binding episodes/subs")
 end)
 mp.register_script_message("add-font", function()
     if open then close() end
     browse_open = false
-    browse("fonts", utils.join_path(os.getenv("USERPROFILE") or "C:\\", "Downloads"))
+    if prefs.picker == "windows" then
+        windows_pick("fonts", utils.join_path(os.getenv("USERPROFILE") or "C:\\", "Downloads"), use_font_file)
+        return
+    end
+    browse("fonts", "")
 end)
 -- list of the fonts installed in Windows (read once)
 local font_list = nil
@@ -969,7 +1258,7 @@ local ENTRIES = {
     { "Subtitles & audio", {
         { "c", "Subtitles on / off" }, { "v", "Next subtitle track" }, { "b", "Next audio track" },
         { "z", "Subtitles earlier" }, { "Z", "Subtitles later" }, { "ctrl+-", "Audio earlier" }, { "ctrl++", "Audio later" },
-        { "d", "Settings panel" },
+        { "r", "Subtitles up" }, { "R", "Subtitles down" }, { "alt+z", "Sync subtitles to the audio" }, { "ctrl+alt+z", "Sync subtitles part by part" }, { "alt+d", "Download subtitles" }, { "alt+t", "Translate subtitles to " .. TR_LANG .. " (AI)" }, { "alt+g", "Dual subtitles: original + " .. TR_LANG }, { "d", "Settings panel" },
     } },
     { "Episodes & chapters", {
         { "ENTER", "Next chapter (skip intro)" }, { "PGDWN", "Previous chapter" },
@@ -978,6 +1267,11 @@ local ENTRIES = {
     { "Other", {
         { "t", "Keep the time (top right) on" }, { "h", "This help" },
         { "BS", "Jump to live (streams)" }, { "l", "Seconds behind live (streams)" },
+    } },
+    { "Clips & extras", {
+        { "0", "Back to the start" }, { "ctrl+s", "Clip the last 30 s" }, { "alt+s", "Clip: mark start / save" },
+        { "ctrl+f", "Search subtitle lines" }, { "y", "Twitch chat on / off" }, { "ctrl+t", "Trakt: what's logged" }, { "alt+c", "Cast & crew" },
+        { "ctrl+b", "SponsorBlock on / off (YouTube)" }, { "ctrl+v", "Play the copied link" }, { "ctrl+c", "Copy what's playing" },
     } },
 }
 local NAMES = { SPACE = "Space", LEFT = "Left", RIGHT = "Right", UP = "Up", DOWN = "Down", ENTER = "Enter", BS = "Backspace",
@@ -1104,7 +1398,9 @@ local BUTTONS = {
     { "play_arrow", "Play / pause" }, { "subtitles", "Subtitle tracks" }, { "graphic_eq", "Audio language" },
     { "volume_up", "Hover: volume slider · click: mute" }, { "schedule", "Time played · hover the length: time left" },
     { "linear_scale", "Seek bar · hover: preview · ◆ chapters" }, { "bookmark", "Chapters list (when the video has chapters)" }, { "video_library", "Episode list (only when the folder has more videos)" },
-    { "settings", "Settings: sync, size, zoom, crop, speed" }, { "skip_next", "Previous / next episode" }, { "crop_free", "Fullscreen" },
+    { "settings", "Settings: sync, size, zoom, crop, speed" }, { "keyboard_double_arrow_right", "Previous / next episode" }, { "crop_free", "Fullscreen" },
+    { "skip_previous", "Back to the start" },
+    { "chat", "Twitch chat on / off (streams)" },
     { "mouse", "Right-click the video: main menu (open file, load subtitles, audio output, chapters)" },
 }
 
@@ -1113,7 +1409,7 @@ local function draw_help()
     local o = {}
     help_geo = {}
     o[#o + 1] = shape(rect(0, 0, W, 720), "000000", "48")
-    local cw = math.min(1180, W - 60)
+    local cw = math.min(1260, W - 60)
     local x0 = F((W - cw) / 2)
     local T = 52 -- leave room for the title bar at the top (it shows when the mouse is up there)
     o[#o + 1] = text(x0, T + 26, 7, "Shortcuts", 30, true)
@@ -1155,9 +1451,10 @@ local function draw_help()
         local msg = capture and ("Press the new key for \"" .. capture[2] .. "\"   ·   Esc = cancel") or
             (help_msg ~= "" and help_msg or "Click a key to change it")
         o[#o + 1] = text(x0, T + 72, 4, msg, 16, capture ~= nil, capture and "00" or "30", capture and "7FD8FF" or "FFFFFF")
-        local layout = { { 1, 2 }, { 3, 4 } }
+        -- three columns, so everything fits on one screen
+        local layout = { { 1, 4 }, { 2, 3 }, { 5 } }
         for ci, groups in ipairs(layout) do
-            local x = x0 + (ci - 1) * (cw / 2)
+            local x = x0 + (ci - 1) * (cw / 3)
             local y = T + 100
             for _, gi in ipairs(groups) do
                 local group = ENTRIES[gi]
@@ -1178,7 +1475,7 @@ local function draw_help()
                     o[#o + 1] = shape(rrect(r[1], r[2], r[3], r[4], 6), cap and "FFD87F" or "FFFFFF", cap and "00" or (hv and "B0" or "E0"), "FFFFFF", hv and "50" or "90", 1)
                     o[#o + 1] = string.format("{\\an5\\pos(%d,%d)\\fn" .. FONT .. "\\b1\\fs14\\bord%s\\shad0\\1c&H%s&\\3c&H000000&\\3a&H80&}%s",
                         F(x + kw / 2), F(y + 11), cap and 0 or 1.2, cap and "000000" or "FFFFFF", label)
-                    o[#o + 1] = text(x + 170, y + 11, 4, e[2], 15, false, "20")
+                    o[#o + 1] = text(x + 132, y + 11, 4, e[2], 15, false, "20")
                     y = y + 25
                 end end
                 y = y + 12
@@ -1293,12 +1590,14 @@ close_help = function()
     stop_search()
     help_open = false
     help:remove()
+    mp.set_property_native("user-data/help-open", false) -- top bar (title card) may show again
     for _, n in ipairs({ "qh-esc", "qh-click", "qh-tab", "qh-find", "qh-all", "qh-cbs" }) do mp.remove_key_binding(n) end
 end
 mp.add_key_binding(nil, "help", function()
     if help_open then close_help() return end
     if open then close() end
     help_open, help_msg = true, ""
+    mp.set_property_native("user-data/help-open", true) -- uosc hides its top bar (title card) while the sheet is up
     mp.add_forced_key_binding("ESC", "qh-esc", function()
         if capture then stop_capture() help_msg = "" draw_help()
         elseif searching or search_text ~= "" then search_text = "" stop_search() draw_help()
@@ -1331,6 +1630,20 @@ mp.observe_property("osd-dimensions", "native", function() if help_open then dra
 ---------------------------------------------------------------- episode list (P): only when the folder has other videos
 mp.add_key_binding(nil, "episodes", function()
     if (mp.get_property_number("playlist-count", 0) or 0) > 1 then mp.command("script-binding uosc/playlist") end
+end)
+
+---------------------------------------------------------------- one button for episodes + chapters
+-- both exist: a small menu to pick one; only one: open it straight away
+mp.add_key_binding(nil, "browse", function()
+    local eps = mp.get_property_number("playlist-count", 0) or 0
+    local chs = mp.get_property_number("chapters", 0) or 0
+    if eps > 1 and chs > 0 then
+        mp.commandv("script-message-to", "uosc", "open-menu", utils.format_json({ type = "browse", title = "Episodes & Chapters", items = {
+            { title = "Episode List", hint = tostring(eps), value = { "script-binding", "uosc/playlist" } },
+            { title = "Chapters", hint = tostring(chs), value = { "script-binding", "episodes/chapters" } },
+        } }))
+    elseif eps > 1 then mp.command("script-binding uosc/playlist")
+    elseif chs > 0 then mp.command("script-binding episodes/chapters") end
 end)
 
 ---------------------------------------------------------------- audio menu (tracks only)

@@ -122,10 +122,19 @@ function VolumeSlider:render()
 		line(path, w, accent, A('00'))
 	end
 	if muted then
-		-- muted: the level stays visible but as dotted lines (sound is off, level is kept);
-		-- above 100% the inner ring is dotted too, so lowering the volume still shows
-		if frac > 0.002 then dotted(r, frac, th / 2 + 0.5 * s) end
-		if boost > 0.002 then dotted(r - 7 * s, boost, 1.6 * s + 0.3 * s) end
+		-- muted: the ring stays filled up to the volume it had, in grey (no glow), with a grey
+		-- muted speaker in the middle - changing the volume while muted still moves it
+		local grey = 'A0A0A0'
+		if frac > 0.002 then
+			local path = arc_path(r, 0, frac)
+			line(path, th / 2 + 1.1 * s, '000000', A('50'))
+			line(path, th / 2, grey, A('00'))
+		end
+		if boost > 0.002 then
+			local path = arc_path(r - 7 * s, 0, boost)
+			line(path, 1.6 * s + 0.8 * s, '000000', A('60'))
+			line(path, 1.6 * s, grey, A('10'))
+		end
 	elseif frac > 0.002 then
 		local path = arc_path(r, 0, frac)
 		line(path, th / 2 + 2.5 * s, accent, A('90'), 4 * s)
@@ -147,7 +156,7 @@ function VolumeSlider:render()
 	elseif vol <= 60 then icon = 'volume_down' end
 	-- muted: just the icon, bigger, in the middle
 	ass:icon(cx, muted and cy or (cy - r * 0.22), r * (muted and 0.85 or 0.62), icon, {
-		color = accent, border = options.text_border * s, border_color = '000000', opacity = visibility,
+		color = muted and 'A0A0A0' or accent, border = options.text_border * s, border_color = '000000', opacity = visibility,
 	})
 	if not muted then ass:txt(cx, cy + r * 0.34, 5, round(vol) .. '%', {
 		size = round(r * 0.46 * options.font_scale), color = accent, bold = true, opacity = visibility,

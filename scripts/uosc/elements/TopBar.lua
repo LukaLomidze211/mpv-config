@@ -156,24 +156,28 @@ end
 
 function TopBar:update_dimensions()
 	self.size = round(options.top_bar_size * state.scale)
-	self.title_spacing = round(1 * state.scale)
+	self.title_spacing = round(5 * state.scale) -- custom: even gaps between the cards
 	self.icon_size = round(self.size * 0.5)
 	self.font_size = math.floor((self.size - (math.ceil(self.size * 0.25) * 2)) * options.font_scale)
 	self.alt_title_size = round(self.font_size * 1.2)
-	self.chapter_size = round(self.font_size * 1.1)
+	self.chapter_size = round(self.font_size * 1.45) -- custom: taller, to match the title card
 	local window_border_size = Elements:v('window_border', 'size', 0)
-	local min_hitbox_height = self.size
+	-- custom: the title card is taller than the bar (two lines) - count it, so moving the mouse
+	-- down to the chapter button doesn't hide everything
+	local k = state.scale
+	local card_h = round(8 * k) * 2 + round(self.font_size * 1.08) + round(round(self.font_size * 0.86) * 1.15)
+	local min_hitbox_height = math.max(self.size, card_h + round(8 * k))
 	if self.render_titles.alt and options.top_bar_alt_title_place == 'below' then
 		min_hitbox_height = min_hitbox_height + self.title_spacing + self.alt_title_size
 	end
-	if self.current_chapter then
+	if self.current_chapter or state.has_playlist then -- (the row with 2/22 · chapter · time)
 		min_hitbox_height = min_hitbox_height + self.title_spacing + self.chapter_size
 	end
 	self.ax = window_border_size
 	self.ay = window_border_size
 	self.bx = display.width - window_border_size
 	-- We extend the hitbox so that people with low proximity options can still click on chapter button
-	self.by = math.max(self.size + window_border_size, min_hitbox_height - options.proximity_in)
+	self.by = math.max(self.size + window_border_size, min_hitbox_height + round(12 * k))
 end
 
 function TopBar:toggle_title()
@@ -225,6 +229,8 @@ end
 function TopBar:render()
 	local visibility = self:get_visibility()
 	if visibility <= 0 then return end
+	-- custom: the shortcuts sheet (H) uses the top of the screen, so the title card stays away meanwhile
+	if mp.get_property_native('user-data/help-open') == true then return end
 	local ass = assdraw.ass_new()
 	-- `by` might be artificially extended so people with low proximity options
 	-- can still click on chapter button, so we can't use it for rendering.
@@ -275,34 +281,73 @@ function TopBar:render()
 	if main_title or state.has_playlist then
 		local padding = round(self.font_size / 2)
 		local left_aligned = options.top_bar_controls == 'left'
-		local title_ax, title_bx, title_ay = ax + margin, bx - margin, self.ay + margin
+		local title_ax, title_bx, title_ay = ax + round(8 * state.scale), bx - margin, self.ay + round(8 * state.scale)
+		local left_ax = title_ax -- (the chapter row starts at the left edge, under 2/22)
+		-- custom: the title as a card like the Next/Previous preview - see-through dark box with an
+		-- outline in the player colour; episodes on two lines (show in bold, then "S01 E02 · Title")
+		local k = state.scale
+		local card_show, card_ep
+		if main_title then card_show, card_ep = main_title:match('^(.-)  ·  (.+)$') end
+		if not card_show then card_show = main_title end
+		local big_size, small_size = round(self.font_size * 1.2), round(self.font_size * 0.98) -- custom: a bit bigger
+		local card_pad = round(8 * k)
+		-- episode name first (bold), then "Show · S01 E02" underneath
+		if card_ep then
+			local label, ep_title = card_ep:match('^(.-)  ·  (.+)$')
+			if ep_title then card_show, card_ep = ep_title, card_show .. '  ·  ' .. label end
+		end
+		-- custom: live streams - how long the stream has been live (from Twitch, golive.lua)
+		local since = mp.get_property_native('user-data/live') and mp.get_property_number('user-data/live-since') or 0
+		if since > 0 and card_ep then
+			local up = math.max(0, os.time() - since)
+			card_ep = card_ep .. '  ·  ' .. string.format('Live %d:%02d:%02d', math.floor(up / 3600), math.floor(up / 60) % 60, up % 60)
+		end
+		-- custom: battery (laptops) at the end of the title's second line (golive.lua checks it every minute)
+		local bat = mp.get_property_native('user-data/battery')
+		if type(bat) == 'table' and bat.pct then
+			local b = (bat.charging and 'Charging ' or 'Battery ') .. bat.pct .. '%'
+			if bat.pct <= 15 and not bat.charging then b = '{\\1c&H5050FF&}' .. b end
+			card_ep = card_ep and (card_ep .. '  ·  ' .. b) or b
+		end
+		local card_h = card_pad * 2 + big_size + (card_ep and round(small_size * 1.15) or 0)
+		local function card(r, op)
+			ass:rect(r.ax, r.ay, r.bx, r.by, {color = '000000', radius = round(10 * k), border = math.max(1.5, 1.6 * k),
+				border_color = fg, opacity = {primary = (op or 0.45) * visibility, border = 0.75 * visibility}})
+		end
 
-		-- Playlist position
-		if state.has_playlist then
-			local text = state.playlist_pos .. '' .. state.playlist_count
-			local formatted_text = '{\\b1}' .. state.playlist_pos .. '{\\b0\\fs' .. self.font_size * 0.9 .. '}/'
-				.. state.playlist_count
-			local opts = {size = self.font_size, wrap = 2, color = fgt, opacity = visibility}
-			local rect_width = round(text_width(text, opts) + padding * 2)
-			local ax = left_aligned and title_bx - rect_width or title_ax
-			local rect = {
-				ax = ax,
-				ay = title_ay,
-				bx = ax + rect_width,
-				by = by - margin,
-			}
-			local opacity = get_point_to_rectangle_proximity(cursor, rect) <= 0
-				and 1 or config.opacity.playlist_position
-			if opacity > 0 then
-				ass:rect(rect.ax, rect.ay, rect.bx, rect.by, {
-					color = fg, opacity = visibility * opacity, radius = state.radius,
-				})
+		-- Playlist position ("2/22"): custom - drawn in the row under the title, in front of the
+		-- chapter and time boxes, same height as them (so the left edges line up)
+		local badge_drawn = not state.has_playlist
+		local function draw_badge(row_ay)
+			badge_drawn = true
+			local size = round(self.chapter_size * 0.68) -- custom: a bit bigger
+			local text = state.playlist_pos .. ' / ' .. state.playlist_count
+			local formatted_text = '{\\b1}' .. state.playlist_pos .. '{\\b0} / ' .. state.playlist_count
+			local opts = {size = size, wrap = 2, color = bgt, opacity = visibility,
+				border = options.text_border * state.scale, border_color = '000000'}
+			-- custom: the Episode List icon in front of "9/10"
+			local icon_w = round(self.chapter_size * 0.78)
+			local lpad, gap, rpad = round(padding * 0.9), round(self.chapter_size * 0.28), round(padding * 1.05)
+			local rect_width = round(text_width(text, opts) + lpad + icon_w + gap + rpad)
+			local rect = {ax = left_ax, ay = row_ay, bx = left_ax + rect_width, by = row_ay + self.chapter_size}
+			local hovered = get_point_to_rectangle_proximity(cursor, rect) <= 0
+			card(rect)
+			if hovered then
+				ass:rect(rect.ax, rect.ay, rect.bx, rect.by, {color = fg, radius = round(10 * k), opacity = 0.9 * visibility})
+				opts.color, opts.border = '000000', 0
 			end
-			ass:txt(rect.ax + (rect.bx - rect.ax) / 2, rect.ay + (rect.by - rect.ay) / 2, 5, formatted_text, opts)
-			if left_aligned then title_bx = rect.ax - margin else title_ax = rect.bx + margin end
-
-			-- Click action
-			cursor:zone('primary_click', rect, function() mp.command('script-binding uosc/playlist') end)
+			local icx, icy = rect.ax + lpad + icon_w / 2, rect.ay + self.chapter_size / 2
+			if _G.uosc_episode_icon then
+				-- (drawn at about the bottom button's size: smaller, the three cards blur into one blob)
+				local ev = _G.uosc_episode_icon(icx, icy, round(self.chapter_size * 0.78), hovered and '000000' or bgt, '000000',
+					string.format('%02X', round(255 * (1 - visibility))), hovered and 0 or options.text_border * state.scale * 0.8)
+				for _, e in ipairs(ev) do ass:new_event() ass:append(e) end
+			else
+				ass:icon(icx, icy, round(self.chapter_size * 0.62), 'video_library', {color = opts.color, opacity = visibility})
+			end
+			ass:txt(rect.ax + lpad + icon_w + gap, rect.ay + (rect.by - rect.ay) / 2, 4, formatted_text, opts)
+			cursor:zone('primary_click', rect, function() mp.command('script-binding episodes/open') end)
+			return rect_width
 		end
 
 		-- Skip rendering titles if there's not enough horizontal space
@@ -318,23 +363,27 @@ function TopBar:render()
 					border_color = bg,
 					clip = string.format('\\clip(%d, %d, %d, %d)', self.ax, ay, title_bx, by),
 				}
-				local rect_ideal_width = round(text_width(main_title, opts) + padding * 2)
+				-- (clipped only at the sides - the card is taller than the bar)
+				local cclip = string.format('\\clip(%d, %d, %d, %d)', self.ax, title_ay, title_bx, title_ay + card_h)
+				local big = {size = big_size, bold = true, wrap = 2, color = bgt, opacity = visibility,
+					border = options.text_border * state.scale * 1.2, border_color = '000000', clip = cclip}
+				local small = {size = small_size, wrap = 2, color = bgt, opacity = visibility,
+					border = options.text_border * state.scale * 1.2, border_color = '000000', clip = cclip}
+				local pad_x = round(14 * k)
+				local rect_ideal_width = round(math.max(text_width(card_show, big), card_ep and text_width(card_ep, small) or 0) + pad_x * 2)
 				local rect_width = math.min(rect_ideal_width, title_bx - title_ax)
 				local ax = left_aligned and title_bx - rect_width or title_ax
-				local by = by - margin
-				local title_rect = {ax = ax, ay = title_ay, bx = ax + rect_width, by = by}
+				local title_rect = {ax = ax, ay = title_ay, bx = ax + rect_width, by = title_ay + card_h}
 
 				if options.top_bar_alt_title_place == 'toggle' then
 					cursor:zone('primary_click', title_rect, function() self:toggle_title() end)
 				end
 
-				ass:rect(title_rect.ax, title_rect.ay, title_rect.bx, title_rect.by, {
-					color = bg, opacity = visibility * config.opacity.title, radius = state.radius,
-				})
-				local align = left_aligned and rect_ideal_width == rect_width and 6 or 4
-				local x = align == 6 and title_rect.bx - padding or ax + padding
-				ass:txt(x, ay + (self.size / 2), align, main_title, opts)
-				title_ay = by + self.title_spacing
+				card(title_rect)
+				local x = ax + pad_x
+				ass:txt(x, title_rect.ay + card_pad + big_size / 2, 4, card_show, big)
+				if card_ep then ass:txt(x, title_rect.ay + card_pad + big_size + round(small_size * 0.6), 4, card_ep, small) end
+				title_ay = title_rect.by + self.title_spacing
 			end
 
 			-- Alt title
@@ -365,16 +414,19 @@ function TopBar:render()
 			-- Current chapter
 			if self.current_chapter then
 				local padding_half = round(padding / 2)
-				local prefix, postfix = left_aligned and '' or '└ ', left_aligned and ' ┘' or ''
-				local text = prefix .. self.current_chapter.index .. ': ' .. self.current_chapter.title .. postfix
+				-- custom: a clean chapter button: "1 / 5" with a list icon (+ its name when it has a real one)
+				local ct = self.current_chapter.title or ''
+				local generic = ct == '' or ct:lower():match('^no scene') or ct:lower():match('^chapter%s*%d+$')
+					or ct:match('^%d+$') or ct:lower():match('^scene%s*%d+$') or ct:match('^%d+:%d+')
+				local count = state.chapters and #state.chapters or 0
+				local text = self.current_chapter.index .. ' / ' .. count .. (generic and '' or ('  ·  ' .. ct))
 				local next_chapter = state.chapters[self.current_chapter.index + 1]
 				local chapter_end = next_chapter and next_chapter.time or state.duration or 0
 				local remaining_time = ((state.time or 0) - chapter_end) /
 					(options.destination_time == 'time-remaining' and 1 or state.speed)
-				local remaining_human = format_time(remaining_time, math.abs(remaining_time))
+				local remaining_human = format_time(remaining_time, math.max(60, math.abs(remaining_time))) -- (always m:ss)
 				local opts = {
-					size = round(self.chapter_size * 0.77),
-					italic = true,
+					size = round(self.chapter_size * 0.68), -- custom: a bit bigger (same as the 11/22 chip)
 					wrap = 2,
 					color = bgt,
 					border = options.text_border * state.scale,
@@ -382,43 +434,60 @@ function TopBar:render()
 					opacity = visibility * 0.8,
 				}
 				local remaining_width = timestamp_width(remaining_human, opts)
-				local remaining_box_width = remaining_width + padding_half * 2
+				local time_icon_w = round(self.chapter_size * 0.7) -- custom: a clock icon in front of the time
+				local t_lpad, t_gap, t_rpad = round(padding * 0.85), round(self.chapter_size * 0.18), round(padding * 0.85)
+				local remaining_box_width = remaining_width + t_lpad + time_icon_w + t_gap + t_rpad
 
+				if not badge_drawn then left_ax = left_ax + draw_badge(title_ay) + self.title_spacing end
 				-- Title
 				local max_bx = title_bx - remaining_box_width - self.title_spacing
-				local rect_ideal_width = round(text_width(text, opts) + padding * 2)
-				local rect_width = math.min(rect_ideal_width, max_bx - title_ax)
-				local ax = left_aligned and title_bx - rect_width or title_ax
+				-- custom: looks like a button - a chapters icon in front, brighter on hover
+				local icon_w = round(self.chapter_size * 0.75)
+				local rect_ideal_width = round(text_width(text, opts) + padding * 2 + icon_w)
+				local rect_width = math.min(rect_ideal_width, max_bx - left_ax)
+				local ax = left_aligned and title_bx - rect_width or left_ax
 				local rect = {
 					ax = ax,
 					ay = title_ay,
 					bx = ax + rect_width,
 					by = title_ay + self.chapter_size,
 				}
-				opts.clip = string.format('\\clip(%d, %d, %d, %d)', title_ax, title_ay, rect.bx, rect.by)
-				ass:rect(rect.ax, rect.ay, rect.bx, rect.by, {
-					color = bg, opacity = visibility * config.opacity.title, radius = state.radius,
-				})
-				local align = left_aligned and rect_ideal_width == rect_width and 6 or 4
-				local x = align == 6 and rect.bx - padding or rect.ax + padding
+				opts.clip = string.format('\\clip(%d, %d, %d, %d)', left_ax, title_ay, rect.bx, rect.by)
+				local hover_rect = {ax = rect.ax, ay = rect.ay, bx = rect.bx + self.title_spacing + remaining_box_width, by = rect.by}
+				local hovered = get_point_to_rectangle_proximity(cursor, hover_rect) <= 0
+				card(rect)
+				if hovered then ass:rect(rect.ax, rect.ay, rect.bx, rect.by, {color = fg, radius = round(10 * k), opacity = 0.9 * visibility}) end
+				local tcol = hovered and '000000' or bgt
+				ass:icon(rect.ax + padding + icon_w / 2 - round(2 * state.scale), rect.ay + self.chapter_size / 2, round(self.chapter_size * 0.62),
+					'format_list_bulleted', {color = tcol, opacity = visibility})
+				opts.color = tcol
+				opts.border = hovered and 0 or opts.border
+				local align = 4
+				local x = rect.ax + padding + icon_w
 				ass:txt(x, rect.ay + self.chapter_size / 2, align, text, opts)
+				opts.color = bgt
+				opts.border = options.text_border * state.scale
 
 				-- Time
 				local time_ax = left_aligned
 					and rect.ax - self.title_spacing - remaining_box_width or rect.bx + self.title_spacing
 				local time_bx = time_ax + remaining_box_width
 				opts.clip = nil
-				ass:rect(time_ax, rect.ay, time_bx, rect.by, {
-					color = bg, opacity = visibility * config.opacity.title, radius = state.radius,
-				})
-				ass:txt(time_ax + padding_half, rect.ay + self.chapter_size / 2, 4, remaining_human, opts)
+				card({ax = time_ax, ay = rect.ay, bx = time_bx, by = rect.by})
+				ass:icon(time_ax + t_lpad + time_icon_w / 2, rect.ay + self.chapter_size / 2, round(self.chapter_size * 0.58),
+					'schedule', {color = bgt, opacity = visibility * 0.8})
+				ass:txt(time_ax + t_lpad + time_icon_w + t_gap, rect.ay + self.chapter_size / 2, 4, remaining_human, opts)
 
 				-- Click action
 				rect.bx = time_bx
-				cursor:zone('primary_click', rect, function() mp.command('script-binding uosc/chapters') end)
+				cursor:zone('primary_click', rect, function() mp.command('script-binding episodes/chapters') end)
 
 				title_ay = rect.by + self.title_spacing
 			end
+		end
+		if not badge_drawn and main_title then
+			draw_badge(title_ay)
+			title_ay = title_ay + self.chapter_size + self.title_spacing
 		end
 		self.title_by = title_ay - 1
 	else

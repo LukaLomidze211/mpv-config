@@ -41,29 +41,263 @@ local function show_key(name)
     n = n:gsub("[%(%[]?%d%d%d%d[%)%]]?", " ")     -- years
     n = n:gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     if not cut then n = n:gsub("%s%d%d?%d?$", "") end -- "Show 05" -> "show"
-    return n
+    return n, cut ~= nil
 end
+-- a movie's title without the release junk: "Dune.Part.Two.2024.2160p.WEB-DL" -> "dune part two"
+local JUNK = {}
+for w in ("1080p 720p 2160p 480p 4k uhd bluray blu ray brrip bdrip webrip web dl webdl hdtv remastered extended unrated directors cut x264 x265 h264 h265 hevc avc aac ac3 dts ddp5 10bit yify yts rarbg proper repack imax"):gmatch("%S+") do JUNK[w] = true end
+local function movie_title(name)
+    local n = name:lower():gsub("%.[^%.]+$", "")
+    n = n:gsub("^www%.%S+%s*%-%s*", ""):gsub("^%s*%b[]", "")
+    n = n:gsub("[%._]", " "):gsub("[%[%]%(%)]", " ")
+    local words = {}
+    for w in n:gmatch("%S+") do
+        if (w:match("^%d%d%d%d$") and tonumber(w) >= 1900 and tonumber(w) <= 2100) or JUNK[w] then break end
+        words[#words + 1] = w:gsub("[^%w']", "")
+    end
+    return table.concat(words, " ")
+end
+-- episodes: the same show name. Movies: one title starts with the other, so sequels go together
+-- ("Dune" / "Dune Part Two", "Back To The Future" / "... Part II", "Kill Bill Vol 1" / "Vol 2"),
+-- other movies in the same folder don't
 local function same_show(a, b)
-    local ka, kb = show_key(a), show_key(b)
-    return ka == "" or kb == "" or ka == kb
+    local ka, ea = show_key(a)
+    local kb, eb = show_key(b)
+    if ka == "" or kb == "" then return true end
+    if ea ~= eb then return false end
+    if ea then return ka == kb end
+    local ta, tb = movie_title(a), movie_title(b)
+    if ta == "" or tb == "" then return false end
+    if #ta > #tb then ta, tb = tb, ta end
+    if tb == ta or tb:sub(1, #ta + 1) == ta .. " " then return true end
+    -- "Kill Bill Vol 1" / "Kill Bill Vol 2", "Toy Story 2" / "Toy Story 3": same title, other number
+    local ba, bb = ta:gsub("%s+%w+$", ""), tb:gsub("%s+%w+$", "")
+    return ba ~= "" and ba == bb and ta:match("%s(%w+)$"):match("^[%divx]+$") ~= nil and tb:match("%s(%w+)$"):match("^[%divx]+$") ~= nil
 end
 
--- the next playlist entry of the same show (a folder of mixed files: skips other shows/movies)
-local function next_index()
+-- Previous / next of the same show, in watching order - not the folder's name order (which puts
+-- "toy.story.2.1999" before "toy.story.1995"): episodes by season + episode, movies by year
+-- (else the number in the title: "Vol 2", "Part 3").
+local function base(f) return (f:match("([^/\\]+)$") or f) end
+local ROMAN = { i = 1, ii = 2, iii = 3, iv = 4, v = 5, vi = 6, vii = 7, viii = 8, ix = 9, x = 10 }
+local function order_key(name)
+    local n = name:lower():gsub("%b[]", " ")
+    local se, ep = n:match("s(%d+)%s*e(%d+)")
+    if se then return tonumber(se) * 100000 + tonumber(ep) end
+    local a, b = n:match("%f[%d](%d+)x(%d%d)%f[%D]")
+    if a and tonumber(a) < 100 then return tonumber(a) * 100000 + tonumber(b) end
+    ep = n:match("[%s%._]e[p]?%.?%s*(%d+)") or n:match("episode%s*(%d+)") or n:match("%s%-%s+(%d+)")
+    if ep then return tonumber(ep) end
+    local year = n:match("%f[%d]((19%d%d))%f[%D]") or n:match("%f[%d]((20%d%d))%f[%D]")
+    if year then return tonumber(year) * 100 end
+    local t = movie_title(name)
+    local num = t:match("%s(%d+)$")
+    if num then return tonumber(num) end
+    local r = t:match("%s(%a+)$")
+    if r and ROMAN[r] then return ROMAN[r] end
+    return 0 -- (no number: the first one)
+end
+local function series()
     local list = mp.get_property_native("playlist") or {}
     local pos = mp.get_property_number("playlist-pos", 0)
     local cur = list[pos + 1]
     if not cur or not cur.filename then return nil end
-    local function base(f) return (f:match("([^/\\]+)$") or f) end
-    for i = pos + 2, #list do
-        if list[i].filename and same_show(base(list[i].filename), base(cur.filename)) then return i - 1 end
+    local group = {}
+    for i, item in ipairs(list) do
+        if item.filename and (i == pos + 1 or same_show(base(item.filename), base(cur.filename))) then
+            group[#group + 1] = { idx = i - 1, key = order_key(base(item.filename)), name = base(item.filename):lower() }
+        end
+    end
+    table.sort(group, function(x, y)
+        if x.key ~= y.key then return x.key < y.key end
+        return x.name < y.name
+    end)
+    for g, e in ipairs(group) do
+        if e.idx == pos then return group, g end
     end
 end
-local function has_next() return next_index() ~= nil end
-local function play_next()
-    local i = next_index()
-    if i then mp.commandv("playlist-play-index", i) end
+local function next_index()
+    local group, g = series()
+    return group and group[g + 1] and group[g + 1].idx or nil
 end
+local function prev_index()
+    local group, g = series()
+    return group and group[g - 1] and group[g - 1].idx or nil
+end
+-- episodes: episodes.lua knows every season in the library (other folders too) -> user-data/ep-nav
+-- {prev = path, next = path}. Movies / anything else: the playlist order above.
+local function target(which)
+    local nav = mp.get_property_native("user-data/ep-nav") or {}
+    local list = mp.get_property_native("playlist") or {}
+    local p = nav[which]
+    if p then
+        local np = p:gsub("/", "\\"):lower()
+        for i, item in ipairs(list) do
+            if item.filename and item.filename:gsub("/", "\\"):lower() == np then return { idx = i - 1, file = p } end
+        end
+        return { file = p }
+    end
+    if next(nav) ~= nil or mp.get_property_native("user-data/ep-has-list") then return nil end
+    local idx = which == "next" and next_index() or prev_index()
+    if idx and list[idx + 1] then return { idx = idx, file = list[idx + 1].filename } end
+end
+local function go(which)
+    local t = target(which)
+    if not t then return end
+    mp.set_property_native("pause", false) -- previous/next always plays, even if this one was paused
+    if t.idx then mp.commandv("playlist-play-index", t.idx) else mp.commandv("loadfile", t.file, "replace") end
+end
+local function has_next() return target("next") ~= nil end
+
+-- control bar previous/next buttons: only shown when there is a previous/next episode (or sequel)
+---------------------------------------------------------------- previews for those buttons
+-- Hovering Previous/Next shows a still from that episode/movie with its name (drawn by uosc,
+-- elements/Button.lua, from user-data/ep-prev-info / ep-next-info).
+local utils = require "mp.utils"
+local TW, TH = 384, 216
+local MPV = "mpv"
+do
+    local conf = io.open(mp.command_native({ "expand-path", "~~/script-opts/thumbfast.conf" }), "r")
+    if conf then
+        for line in conf:lines() do
+            local p = line:match("^%s*mpv_path%s*=%s*(.-)%s*$")
+            if p and p ~= "" then MPV = p end
+        end
+        conf:close()
+    end
+end
+local THUMBS = mp.command_native({ "expand-path", "~~/cache/thumbs" })
+local function hash(str)
+    local h = 5381
+    for i = 1, #str do h = (h * 33 + str:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+
+-- nice name: "Silo.S02E04.The.Harmonium.1080p..." -> "Silo", "S02 E04 · The Harmonium";
+-- "Dune.Part.Two.2024.2160p..." -> "Dune Part Two", "2024"
+local function title_case(t)
+    if t:find("%u") then return t end -- (has capitals already: keep the original)
+    return (t:gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b end))
+end
+local function pretty(name)
+    local n = name:gsub("%.[^%.]+$", ""):gsub("^www%.%S+%s*%-%s*", ""):gsub("%b[]", " ")
+    n = n:gsub("[%._]", " "):gsub("%s+", " ")
+    -- (ep_title: a number at the start is the episode's name, not a year - "S03E16.1912.1080p" = "1912")
+    local function clean(t, ep_title)
+        local words = {}
+        for w in t:gmatch("%S+") do
+            local lw = w:lower():gsub("[%[%]%(%)]", "")
+            local year = lw:match("^%d%d%d%d$") and tonumber(lw) >= 1900 and tonumber(lw) <= 2100
+            if year and ep_title and #words == 0 then year = false end
+            if year or JUNK[lw] or lw:match("^%d+p$") then break end
+            words[#words + 1] = w:gsub("[%[%]%(%)]", "")
+        end
+        return (table.concat(words, " "):gsub("%s*%-%s*$", ""))
+    end
+    local a, se, ep, b = n:match("^(.-)%s*[Ss](%d+)%s*[Ee](%d+)(.*)$")
+    if not a then a, ep, b = n:match("^(.-)%s+%-%s+[Ee][Pp]?(%d+)(.*)$") end
+    if not a then a, ep, b = n:match("^(.-)%s+%-%s+(%d+)(.*)$") end
+    if a and ep then
+        local show = clean(a)
+        local label = se and string.format("S%02d E%02d", tonumber(se), tonumber(ep)) or ("Episode " .. tonumber(ep))
+        local title = clean(((b or ""):gsub("^%s*v%d+%s*$", ""):gsub("^%s*v%d+%s+", " "):gsub("^%s*%-?%s*", "")), true)
+        return show ~= "" and title_case(show) or label, title ~= "" and (label .. "  ·  " .. title_case(title)) or label
+    end
+    local year = n:match("[%(%[%s]((19%d%d))[%)%]%s]") or n:match("[%(%[%s]((20%d%d))[%)%]%s]") or n:match("%s((19%d%d))$") or n:match("%s((20%d%d))$")
+    return title_case(clean(n)), year or ""
+end
+
+-- clean title for the top bar / window: "Rick and Morty · S09 E07 · Mortgully The Last Rickforest",
+-- "Dune Part Two (2024)" (local files only; streams keep their own title)
+-- (a title given from outside - Streamlink sets the stream's title this way - is left alone)
+local outside_title = mp.get_property("force-media-title") or ""
+local we_set = false
+mp.register_event("start-file", function()
+    if we_set then mp.set_property("force-media-title", outside_title) we_set = false end
+end)
+mp.register_event("file-loaded", function()
+    local path = mp.get_property("path") or ""
+    if outside_title ~= "" or path == "" or path == "-" or path:match("^%a+://") or path:match("^fd://") then return end
+    if not utils.file_info(path) then return end
+    local name = path:match("([^/\\]+)$") or path
+    local title, sub = pretty(name)
+    if title == "" then return end
+    local t = sub ~= "" and (sub:match("^%d%d%d%d$") and (title .. " (" .. sub .. ")") or (title .. "  ·  " .. sub)) or title
+    mp.set_property("force-media-title", t)
+    we_set = true
+end)
+
+local preview_job = 0
+local function make_thumb(file, key, done)
+    local out = utils.join_path(THUMBS, hash(file) .. ".bgra")
+    local info = utils.file_info(out)
+    if info and info.size == TW * TH * 4 then done(out) return end
+    mp.command_native({ name = "subprocess", playback_only = false, args = { "cmd", "/c", "mkdir", (THUMBS:gsub("/", "\\")) } })
+    mp.command_native_async({ name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
+        args = { MPV, "--no-config", "--msg-level=all=no", "--start=12%", "--frames=1", "--no-audio", "--sid=no", "--hwdec=no",
+            "--vf=scale=w=" .. TW .. ":h=" .. TH .. ":force_original_aspect_ratio=decrease,pad=w=" .. TW .. ":h=" .. TH .. ":x=-1:y=-1,format=bgra",
+            "--o=" .. out, "--of=rawvideo", "--ovc=rawvideo", "--", file } },
+        function()
+            local i = utils.file_info(out)
+            done(i and i.size == TW * TH * 4 and out or nil)
+        end)
+end
+
+local function publish_neighbours()
+    local tp, tn = target("prev"), target("next")
+    -- movies: the "Episode List" button lists only this movie's sequels/prequels (none = no button)
+    local nav = mp.get_property_native("user-data/ep-nav") or {}
+    local grp = {}
+    if next(nav) == nil and not mp.get_property_native("user-data/ep-has-list") then
+        local group = series()
+        local list = mp.get_property_native("playlist") or {}
+        local pos = mp.get_property_number("playlist-pos", 0)
+        if group and #group > 1 then
+            for _, e in ipairs(group) do
+                local f = list[e.idx + 1] and list[e.idx + 1].filename
+                if f then
+                    local title, sub = pretty(f:match("([^/\\]+)$") or f)
+                    grp[#grp + 1] = { idx = e.idx, title = title, sub = sub, cur = e.idx == pos }
+                end
+            end
+        end
+    end
+    mp.set_property_native("user-data/ep-group", grp)
+    mp.set_property_native("user-data/ep-has-group", #grp > 1)
+    mp.set_property_native("user-data/ep-prev", tp ~= nil)
+    mp.set_property_native("user-data/ep-next", tn ~= nil)
+    -- at the end of a video: go on only to the next episode/sequel of the same thing; otherwise
+    -- stay on the last frame (don't roll on into other movies that happen to be in the folder)
+    -- (next one in another folder: we open it ourselves at the end, see eof-reached below)
+    mp.set_property("keep-open", (tn and tn.idx) and "yes" or "always")
+    preview_job = preview_job + 1
+    local job = preview_job
+    local list = mp.get_property_native("playlist") or {}
+    for _, side in ipairs({ { "prev", tp }, { "next", tn } }) do
+        local which, t = side[1], side[2]
+        local item = t and { filename = t.file }
+        if not item then
+            mp.set_property_native("user-data/ep-" .. which .. "-info", {})
+        else
+            local file = item.filename
+            local title, sub = pretty(file:match("([^/\\]+)$") or file)
+            local info = { title = title, sub = sub, w = TW, h = TH }
+            mp.set_property_native("user-data/ep-" .. which .. "-info", info)
+        end
+    end
+end
+mp.observe_property("playlist-pos", "number", publish_neighbours)
+mp.observe_property("playlist-count", "number", publish_neighbours)
+mp.observe_property("user-data/ep-nav", "native", publish_neighbours)
+mp.add_key_binding(nil, "prev-ep", function() go("prev") end)
+mp.add_key_binding(nil, "next-ep", function() go("next") end)
+local function play_next() go("next") end
+-- the episode ended and the next one is in another folder (next season): open it
+mp.observe_property("eof-reached", "bool", function(_, eof)
+    if not eof then return end
+    local t = target("next")
+    if t and not t.idx then go("next") end
+end)
 
 -- which parts have their own chapters? Those are used; whatever has no chapter (e.g. a file with
 -- only a "Credits" chapter: its opening) comes from comparing episodes' audio
@@ -85,7 +319,8 @@ local chapter_scene, marker_scene, marker_mid = 0, 0, false
 mp.set_property_native("user-data/skip-scene", 0)
 local function update()
     set_kind(chapter_kind ~= "" and chapter_kind or marker_kind)
-    local scene = chapter_kind ~= "" and chapter_scene or marker_scene
+    -- custom: the "Post-Credits Scene" button is turned off (it showed up on movies that have none)
+    local scene = 0
     if mp.get_property_native("user-data/skip-scene") ~= scene then mp.set_property_native("user-data/skip-scene", scene) end
 end
 
@@ -149,9 +384,15 @@ end)
 local function skip()
     local kind = mp.get_property_native("user-data/skip-kind")
     if kind == "next" then play_next() return end
+    -- Skip Ending (nothing of this show after it): stop on the last frame, paused - don't roll
+    -- on into whatever other file is next in the folder
+    if kind == "outro" then
+        mp.set_property_native("pause", true)
+        mp.commandv("seek", math.max(0, mp.get_property_number("duration", 0) - 0.5), "absolute")
+        return
+    end
     if chapter_kind == "" and marker_kind ~= "" then -- found by audio matching
         if kind == "intro" and intro_end then mp.commandv("seek", intro_end, "absolute") return end
-        if kind == "outro" then mp.commandv("seek", mp.get_property_number("duration", 0) - 0.5, "absolute") return end
     end
     local ch = mp.get_property_number("chapter", -1)
     local count = mp.get_property_number("chapters", 0)

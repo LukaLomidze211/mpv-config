@@ -119,7 +119,27 @@ function Timeline:flash_progress()
 	end
 end
 
+-- custom: live streams whose clock started when the streamer went live (e.g. 5:27:13): the bar starts
+-- at the moment you opened the stream instead of showing the whole broadcast (golive.lua: user-data/live-start)
+local live_shift = 0 -- > 0 while render() works on shifted times
+local function live_base()
+	if mp.get_property_native('user-data/live') ~= true then return 0 end
+	local b = mp.get_property_number('user-data/live-start') or 0
+	if not state.duration or b <= 0 or b >= state.duration - 1 then return 0 end
+	return b
+end
+
 function Timeline:get_time_at_x(x)
+	local outside = live_shift == 0 and live_base() or 0
+	if outside > 0 then
+		state.time, state.duration = state.time - outside, state.duration - outside
+		local ok, t = pcall(self.get_time_at_x_inner, self, x)
+		state.time, state.duration = state.time + outside, state.duration + outside
+		return ok and (t + outside) or state.time
+	end
+	return self:get_time_at_x_inner(x)
+end
+function Timeline:get_time_at_x_inner(x)
 	local line_width = (options.timeline_style == 'line' and self.line_width - 1 or 0)
 	local time_width = self.width - line_width - 1
 	local fax = (time_width) * state.time / state.duration
@@ -197,6 +217,25 @@ function Timeline:cursor_command(command)
 end
 
 function Timeline:render()
+	local b = (state.time and state.duration) and live_base() or 0
+	if b == 0 then return self:render_inner() end
+	local t, d, u = state.time, state.duration, state.uncached_ranges
+	state.time, state.duration = t - b, d - b
+	if u then
+		local shifted = {}
+		for _, r in ipairs(u) do
+			if r[2] > b then shifted[#shifted + 1] = {math.max(0, r[1] - b), r[2] - b} end
+		end
+		state.uncached_ranges = shifted
+	end
+	live_shift = b
+	local ok, res = pcall(self.render_inner, self)
+	live_shift = 0
+	state.time, state.duration, state.uncached_ranges = t, d, u
+	if not ok then error(res) end
+	return res
+end
+function Timeline:render_inner()
 	if self.size == 0 then
 		self:clear_thumbnail()
 		return
@@ -249,9 +288,10 @@ function Timeline:render()
 	local progress = state.time / state.duration
 	local is_line = options.timeline_style == 'line'
 	-- custom: on live streams the bar is almost always full, so use the thin line there instead of the pill
-	local tl_path = mp.get_property('path', '')
-	local is_live = tl_path == '-' or tl_path:match('^%a+://') ~= nil
-	local is_pill = options.timeline_style == 'pill' and not is_live -- custom: thicker rounded bar, no dot
+	local is_live = mp.get_property_native('user-data/live') == true -- (YouTube videos get the normal bar)
+	-- custom: Twitch VODs get the same see-through band as live streams
+	local is_band = is_live or (state.path or ''):match('twitch%.tv/videos/') ~= nil
+	local is_pill = options.timeline_style == 'pill' and not is_band -- custom: thicker rounded bar, no dot
 	local is_dot = options.timeline_style == 'dot' or options.timeline_style == 'pill' -- custom: thin line + dot (pill builds on it)
 	DOT_COLOR = fg -- custom: the player colour (Settings > Player > colour), white by default
 
@@ -276,7 +316,8 @@ function Timeline:render()
 	-- custom 'dot' style: progress is a thin line along the top of the bar
 	local track_h = 0
 	if is_dot then
-		track_h = is_pill and math.max(5, round(8 * state.scale)) or math.max(2, round(3 * state.scale))
+		track_h = is_band and math.max(10, round(16 * state.scale)) -- streams + Twitch VODs: a bit thicker band
+			or is_pill and math.max(7, round(11 * state.scale)) or math.max(2, round(3 * state.scale))
 		-- line centered in the timeline's box
 		local mid = (self.ay + self.top_border + self.by) / 2
 		fay = math.max(round(mid - track_h / 2), bay)
@@ -335,9 +376,8 @@ function Timeline:render()
 					clip = string.format('\\clip(%d,%d,%d,%d)', math.floor(x_from), math.floor(fay - 2), math.ceil(x_to), math.ceil(fby + 2)),
 				})
 			end
-			-- buffered (already downloaded ahead of you) - streams only, pointless for files on disk
-			local path = mp.get_property('path', '')
-			local live = path == '-' or path:match('^%a+://') ~= nil
+			-- buffered (already downloaded ahead of you) - live streams only (YouTube videos look like files)
+			local live = mp.get_property_native('user-data/live') == true
 			if live and state.cache_duration and state.cache_duration > 0 and state.duration and state.duration > 0 then
 				local bx_buf = math.min(bbx, t2x(math.min(state.time + state.cache_duration, state.duration)))
 				fill_to(fbx, bx_buf, 'ffffff', 0.4)
@@ -361,6 +401,21 @@ function Timeline:render()
 				for k = 1, 5, 2 do hex = hex .. string.format('%02X', math.floor(tonumber(fg:sub(k, k + 1), 16) * m)) end
 				fill_to(bax - 2 + (i == 0 and 0 or 2) + seg * i, bax + seg * (i + 1) + 0.5, hex, 1)
 			end
+		elseif is_dot and is_band then
+			-- custom: streams = classic uosc 'line' look: see-through dark band, white line where you are
+			local r = (fby - fay) / 2 -- fully rounded ends
+			-- position marker: thick, taller than the band, dark outline so it pops on any video
+			local lw = math.max(4, round(4 * state.scale))
+			local ext = math.max(4, round(5 * state.scale))
+			local ol = math.max(1, round(1.5 * state.scale))
+			local lx = clamp(bax + r + 2, fbx - lw / 2, bbx - r - 2 - lw) -- stays clear of the rounded ends
+			ass:rect(bax, fay, bbx, fby, {
+				color = bg, opacity = {primary = 0.45, border = 0.4}, radius = r,
+				border = math.max(1, round(state.scale)), border_color = 'ffffff',
+			}) -- faint light edge so the rounded shape shows on dark video
+			ass:rect(lx, fay - ext, lx + lw, fby + ext, { -- sticks out evenly above and below the band
+				color = fg, opacity = 1, radius = lw / 2, border = ol, border_color = '000000',
+			})
 		elseif is_dot then
 			local ol = math.max(1, round(state.scale)) -- dark outline so it stays visible on bright video
 			ass:rect(bax - ol, fay - ol, bbx + ol, fby + ol, {color = '000000', opacity = 0.7})
@@ -427,8 +482,24 @@ function Timeline:render()
 		ass:rect(rax, fay, rbx, fby, {color = rc, opacity = ro})
 	end
 
+	-- custom: SponsorBlock parts (YouTube) in their usual colours (sponsorblock.lua -> user-data/sponsorblock)
+	local sb = state.duration and state.duration > 0 and mp.get_property_native('user-data/sponsorblock')
+	if type(sb) == 'table' and #sb > 0 then
+		local SB_COLORS = { -- BBGGRR
+			sponsor = '00D400', selfpromo = '00FFFF', interaction = 'FF00CC', intro = 'FFFF00',
+			outro = 'ED0202', music_offtopic = '0099FF',
+		}
+		for _, seg in ipairs(sb) do
+			local rax = t2x(math.max(0, seg.a))
+			local rbx = t2x(math.min(seg.b, state.duration))
+			if rbx - rax >= 1 then
+				ass:rect(rax, fay, rbx, fby, {color = SB_COLORS[seg.cat] or '00D400', opacity = 0.9})
+			end
+		end
+	end
+
 	-- custom 'dot' style: round handle at the current position
-	if is_dot and not is_pill and visibility > 0 then
+	if is_dot and not is_pill and not is_band and visibility > 0 then
 		local r = math.max(track_h * 1.6, 5)
 		ass:circle(fbx, (fay + fby) / 2, r, {
 			color = DOT_COLOR, opacity = visibility, border = math.max(1, round(state.scale)), border_color = '000000',
@@ -441,12 +512,24 @@ function Timeline:render()
 	if (config.opacity.chapters > 0 and (#state.chapters > 0 or state.ab_loop_a or state.ab_loop_b)) then
 		local diamond_radius = is_dot and round(5 * state.scale) -- custom: bigger chapter markers
 			or math.min(math.max(1, foreground_size * 0.8), self.chapter_size)
+		-- custom: lots of chapters (YouTube videos, soundtracks): small markers so they don't crowd the bar
+		if is_dot and #state.chapters > 12 then diamond_radius = math.max(3, round(4 * state.scale)) end
 		local diamond_radius_hovered = diamond_radius * 2
 		local diamond_border = options.timeline_border and math.max(options.timeline_border, 1) or 1
+		if #state.chapters > 12 then diamond_border = math.min(diamond_border, 1) end
 
 		if diamond_radius > 0 then
+			-- custom: lots of chapters (YouTube) = thin cuts across the bar instead of diamonds
+			local ticks = is_dot and (#state.chapters > 12 or (state.is_stream and not is_live)) -- (all YouTube videos)
 			local function draw_chapter(time, radius, opacity)
 				local chapter_x, chapter_y = t2x(time), chapter_cy
+				if ticks then
+					local w = math.max(2, round(2 * state.scale))
+					local hh = (fby - fay) / 2 + (radius > diamond_radius and round(3 * state.scale) or 0)
+					ass:rect(chapter_x - w / 2, chapter_y - hh, chapter_x + w / 2, chapter_y + hh,
+						{color = radius > diamond_radius and fg or '000000', opacity = radius > diamond_radius and 1 or 0.85})
+					return
+				end
 				ass:new_event()
 				ass:append(string.format(
 					'{\\pos(0,0)\\rDefault\\an7\\blur0\\yshad0.01\\bord%f\\1c&H%s\\3c&H%s\\4c&H%s\\1a&H%X&\\3a&H00&\\4a&H00&}',
@@ -487,7 +570,7 @@ function Timeline:render()
 				end
 				for i, chapter in ipairs(state.chapters) do
 					local passed = state.time and chapter.time <= state.time
-					if chapter ~= hovered_chapter and chapter ~= active_chapter then
+					if chapter ~= hovered_chapter and (chapter ~= active_chapter or ticks) then
 						draw_chapter(chapter.time, diamond_radius, passed and 1 or 0.6)
 					end
 					local circle = {point = {x = t2x(chapter.time), y = chapter_cy}, r = diamond_radius_hovered}
@@ -499,7 +582,7 @@ function Timeline:render()
 				end
 
 				-- active (current position) marker: soft glow + bigger, drawn above the line and dot
-				if active_chapter and active_chapter ~= hovered_chapter then
+				if active_chapter and active_chapter ~= hovered_chapter and not ticks then
 					local x = t2x(active_chapter.time)
 					local gr = diamond_radius * 1.9
 					ass:new_event()
@@ -594,7 +677,9 @@ function Timeline:render()
 
 	-- Hovered time and chapter
 	local rendered_thumbnail = false
-	if (self.proximity_raw <= 0 or self.pressed or hovered_chapter) and not Elements:v('speed', 'dragging') then
+	-- custom: no seek preview while the mouse is on the volume pop-up (it sits over the timeline)
+	local over_volume = Elements.volume_control and (Elements.volume_control.progress or 0) > 0 and Elements.volume_control:is_cursor_inside()
+	if (self.proximity_raw <= 0 or self.pressed or hovered_chapter) and not Elements:v('speed', 'dragging') and not over_volume then
 		local cursor_x = hovered_chapter and t2x(hovered_chapter.time) or cursor.x
 		local hovered_seconds = hovered_chapter and hovered_chapter.time or self:get_time_at_x(cursor.x)
 
@@ -639,7 +724,7 @@ function Timeline:render()
 			})
 			local thumb_seconds = (state.rebase_start_time == false and state.start_time) and
 				(hovered_seconds - state.start_time) or hovered_seconds
-			mp.commandv('script-message-to', 'thumbfast', 'thumb', thumb_seconds, thumb_x, thumb_y)
+			mp.commandv('script-message-to', 'thumbfast', 'thumb', thumb_seconds + live_shift, thumb_x, thumb_y)
 			self.has_thumbnail, rendered_thumbnail = true, true
 			tooltip_anchor.ay = ay
 		end

@@ -47,10 +47,12 @@ function SkipButton:update_dimensions()
 	self.gap = round(12 * s)
 	self.main_w = self:pill_width(self:label())
 	self.scene_w = self:has_scene() and self:pill_width(self:scene_label()) or 0
-	local w = self.main_w + (self.scene_w > 0 and self.scene_w + self.gap or 0)
+	-- two buttons: stacked (scene button above the main one), both as wide as the wider one
+	local w = math.max(self.main_w, self.scene_w)
+	local stack = self.scene_w > 0 and self.h + self.gap or 0
 	local margin = round(24 * s)
 	local bottom = Elements:v('controls', 'ay') or Elements:v('timeline', 'ay') or display.height
-	self:set_coordinates(display.width - margin - w, bottom - round(18 * s) - self.h, display.width - margin, bottom - round(18 * s))
+	self:set_coordinates(display.width - margin - w, bottom - round(18 * s) - self.h - stack, display.width - margin, bottom - round(18 * s))
 end
 function SkipButton:on_display() self:update_dimensions() end
 function SkipButton:on_controls_reflow() self:update_dimensions() end
@@ -91,16 +93,17 @@ function SkipButton:render()
 	if self.kind == '' then return end
 	local ass = assdraw.ass_new()
 	local s = state.scale
-	local ay, by, bx = self.ay, self.by, self.bx
+	local by, bx, ax = self.by, self.bx, self.ax
+	local ay = by - self.h
 
-	local main = {ax = bx - self.main_w, ay = ay, bx = bx, by = by}
+	local main = {ax = ax, ay = ay, bx = bx, by = by}
 	cursor:zone('primary_click', main, function() mp.command('script-binding skipintro/skip') end)
 	pill(ass, main.ax, ay, bx, by, s, get_point_to_rectangle_proximity(cursor, main) <= 0, 'skip_next', self:label(), self.font_size)
 
 	if self:has_scene() and self.scene_w > 0 then
-		local sc = {ax = main.ax - self.gap - self.scene_w, ay = ay, bx = main.ax - self.gap, by = by}
+		local sc = {ax = ax, ay = ay - self.gap - self.h, bx = bx, by = ay - self.gap}
 		cursor:zone('primary_click', sc, function() mp.command('script-binding skipintro/scene') end)
-		pill(ass, sc.ax, ay, sc.bx, by, s, get_point_to_rectangle_proximity(cursor, sc) <= 0, 'movie', self:scene_label(), self.font_size)
+		pill(ass, sc.ax, sc.ay, sc.bx, sc.by, s, get_point_to_rectangle_proximity(cursor, sc) <= 0, 'movie', self:scene_label(), self.font_size)
 	end
 	return ass
 end

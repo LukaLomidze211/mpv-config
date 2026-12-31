@@ -36,33 +36,45 @@ if ((Test-Path $dest) -and (Get-ChildItem $dest -Force | Select-Object -First 1)
 
 # copy the setup (your watch history / per-show settings in the folder are left alone)
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-foreach ($item in @("mpv.conf", "input.conf", "scripts", "script-opts", "fonts", "bin")) {
+foreach ($item in @("mpv.conf", "input.conf", "scripts", "fonts", "bin", "assets")) {
     Copy-Item -Path (Join-Path $src $item) -Destination $dest -Recurse -Force
 }
+# settings files: the ones holding your keys / folders are kept if you already filled them in
+New-Item -ItemType Directory -Force -Path (Join-Path $dest "script-opts") | Out-Null
+$keep = @("subtrans.conf", "opensubs.conf", "trakt.conf", "lastwatched.conf")
+foreach ($f in Get-ChildItem (Join-Path $src "script-opts")) {
+    $to = Join-Path $dest ("script-opts\" + $f.Name)
+    if (($keep -contains $f.Name) -and (Test-Path $to)) { continue }
+    Copy-Item -Path $f.FullName -Destination $to -Force
+}
 
-# thumbnails need to know where mpv.exe is
-$mpv = $null
-$cmd = Get-Command mpv.exe -ErrorAction SilentlyContinue
-if ($cmd) { $mpv = $cmd.Source }
-if (-not $mpv) {
-    $guesses = @("C:\mpv\mpv.exe", "$env:ProgramFiles\mpv\mpv.exe", "${env:ProgramFiles(x86)}\mpv\mpv.exe",
-                 "$env:LOCALAPPDATA\Programs\mpv\mpv.exe", "$env:USERPROFILE\scoop\apps\mpv\current\mpv.exe")
-    foreach ($g in $guesses) { if (Test-Path $g) { $mpv = $g; break } }
+# what's installed for the optional extras (see EXTRAS.md) - nothing breaks without them
+function Have($name, $paths) {
+    if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
+    foreach ($p in $paths) { if (Test-Path $p) { return $true } }
+    return $false
 }
-if (-not $mpv) {
-    $found = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter mpv.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($found) { $mpv = $found.FullName }
+Write-Host ""
+Write-Host "  Optional extras:" -ForegroundColor Cyan
+$checks = @(
+    @("mpv.exe",     @(),                                                    "mpv itself (https://mpv.io/installation)"),
+    @("yt-dlp.exe",  @(),                                                    "YouTube and other links"),
+    @("ffmpeg.exe",  @(),                                                    "built-in subtitles for sync / translate (or MKVToolNix)"),
+    @("mkvextract.exe", @("$env:ProgramFiles\MKVToolNix\mkvextract.exe"),  "faster subtitle reading from MKV files"),
+    @("streamlink.exe", @("$env:LOCALAPPDATA\Programs\Streamlink\bin\streamlink.exe", "$env:ProgramFiles\Streamlink\bin\streamlink.exe"), "Twitch live streams")
+)
+foreach ($c in $checks) {
+    if (Have $c[0] $c[1]) { Write-Host ("    [ok]  " + $c[0] + " - " + $c[2]) -ForegroundColor Green }
+    else { Write-Host ("    [--]  " + $c[0] + " - " + $c[2] + " (not found, see EXTRAS.md)") -ForegroundColor DarkGray }
 }
-$tf = Join-Path $dest "script-opts\thumbfast.conf"
-if ($mpv) {
-    (Get-Content $tf) -replace '^mpv_path=.*', "mpv_path=$mpv" | Set-Content $tf
-    Write-Host "  Found mpv: $mpv"
-} else {
-    (Get-Content $tf) -replace '^mpv_path=.*', "mpv_path=mpv" | Set-Content $tf
-    Write-Host "  mpv.exe wasn't found. Install it from https://mpv.io/installation/ - if seek-bar" -ForegroundColor Yellow
-    Write-Host "  thumbnails don't show afterwards, put its path in script-opts\thumbfast.conf (mpv_path=...)." -ForegroundColor Yellow
+$opts = Join-Path $dest "script-opts"
+$keys = @(@("subtrans.conf", "gemini_key", "AI subtitle translation"), @("opensubs.conf", "api_key", "subtitle downloads"), @("trakt.conf", "client_id", "cast panel, posters, ratings"))
+foreach ($k in $keys) {
+    $line = Select-String -Path (Join-Path $opts $k[0]) -Pattern ("^" + $k[1] + "=(.+)$") -ErrorAction SilentlyContinue
+    if ($line) { Write-Host ("    [ok]  " + $k[2]) -ForegroundColor Green }
+    else { Write-Host ("    [--]  " + $k[2] + " - off until you add a free key (see EXTRAS.md)") -ForegroundColor DarkGray }
 }
 
 Write-Host ""
-Write-Host "  Done! Open any video with mpv. Press H for all shortcuts, D for settings." -ForegroundColor Green
+Write-Host "  Done! Open any video with mpv. Press H for all shortcuts, D for settings, Ctrl+H for the home screen." -ForegroundColor Green
 Write-Host ""
