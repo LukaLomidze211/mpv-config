@@ -28,6 +28,12 @@ Works wherever mpv is installed. Fonts are included. Extras that need a free key
 3. Double-click **`install.bat`**. It copies everything into `%APPDATA%\mpv`, backs up your old mpv settings first,
    and tells you which optional extras are ready.
 
+Or in one go: open PowerShell and run
+
+```powershell
+irm https://raw.githubusercontent.com/LukaLomidze211/mpv-config/main/install.ps1 | iex
+```
+
 Manual install: copy `mpv.conf`, `input.conf`, `scripts`, `script-opts`, `fonts`, `bin` and `assets` into `%APPDATA%\mpv`
 (or into a `portable_config` folder next to `mpv.exe`).
 

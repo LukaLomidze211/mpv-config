@@ -1,11 +1,11 @@
 # Installs this mpv setup into %APPDATA%\mpv
 #  - run install.bat (double-click), or in PowerShell:
-#    irm https://github.com/LukaLomidze211/mpv-config/releases/latest/download/install.ps1 | iex
+#    irm https://raw.githubusercontent.com/LukaLomidze211/mpv-config/main/install.ps1 | iex
 #  - your current mpv folder is backed up first (mpv-backup-<date> next to it)
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$repoZip = "https://github.com/LukaLomidze211/mpv-config/releases/latest/download/mpv-config.zip"
+$repoZip = "https://github.com/LukaLomidze211/mpv-config/archive/refs/heads/main.zip"   # always the newest version
 $dest = Join-Path $env:APPDATA "mpv"
 
 Write-Host ""
