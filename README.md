@@ -3,19 +3,21 @@
 My [mpv](https://mpv.io) setup for **Windows 10/11**: a restyled [uosc](https://github.com/tomasklaen/uosc) interface with a settings panel,
 a Netflix-style home screen, smart episode handling, subtitle tools and live-stream extras.
 
+![Home screen (Ctrl+H): Continue Watching, Library, streams and links](screenshots/home.jpg)
+
 ![The player](screenshots/player.jpg)
 
 ![Seek bar with chapter markers and the opening / ending marked](screenshots/player-chapters.jpg)
 
 ![Shortcuts sheet (H): every key explained, click one to change it](screenshots/shortcuts.jpg)
 
-| Settings panel | Subtitles | Video |
+| Settings: Sync | Subtitles | Video |
 |---|---|---|
 | ![Sync tab](screenshots/settings-sync.png) | ![Subtitles tab](screenshots/settings-subtitles.png) | ![Video tab](screenshots/settings-video.png) |
 
-| Player tab (colour picker) | With the "Sky" colour | Volume circle (normal / muted) |
+| Player (speed, colour) | Buttons (per video type) | Volume circle |
 |---|---|---|
-| ![Player tab](screenshots/settings-player.png) | ![Sky colour](screenshots/settings-colour-sky.png) | ![Volume circle](screenshots/volume-circle.png) |
+| ![Player tab](screenshots/settings-player.png) | ![Buttons tab](screenshots/settings-buttons.png) | ![Volume circle](screenshots/volume-circle.png) |
 
 Works wherever mpv is installed. Fonts are included. Extras that need a free key or program stay hidden until you set them up (see **[EXTRAS.md](EXTRAS.md)**).
 
