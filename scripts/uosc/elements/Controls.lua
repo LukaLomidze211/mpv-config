@@ -277,6 +277,8 @@ function Controls:reflow()
 
 	self:update_dimensions()
 	Elements:trigger('controls_reflow')
+	-- custom: buttons moved - work out what's under the mouse now (else no hover until it moves)
+	if not cursor.hidden then Elements:update_proximities() end
 end
 
 ---@param badge string

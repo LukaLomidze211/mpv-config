@@ -452,6 +452,36 @@ local function handle_touch_pos(_, touches)
 end
 
 mp.observe_property('mouse-pos', 'native', handle_mouse_pos)
+
+-- custom: hover that doesn't get stuck. mpv only reports the mouse when it moves, so when the
+-- bar changes under a still mouse (buttons appear/move, a menu or panel closes, a "mouse left the
+-- window" glitch) the hover highlight and tooltip were lost until you moved again. A few times a
+-- second the real mouse position is checked and the hover worked out again if anything is off.
+mp.add_periodic_timer(0.15, function() pcall(function() -- (never allowed to break uosc)
+	if cursor.disabled or not cursor.first_real_mouse_move_received then return end
+	local m = mp.get_property_native('mouse-pos')
+	if not m then return end
+	if m.hover then
+		local x, y = m.x + 0.5, m.y + 0.5
+		if cursor.hidden or cursor.x ~= x or cursor.y ~= y then
+			-- missed a move (or a false "left the window"): catch up
+			cursor.last_hover = true
+			cursor:move(m.x, m.y)
+		else
+			-- mouse still: the layout may have moved under it (redraw only if what's hovered changed)
+			local function hovered()
+				local ids = {}
+				for _, e in Elements:ipairs() do
+					if e.enabled and e.proximity_raw and e.proximity_raw <= 0 then ids[#ids + 1] = tostring(e.id or e) end
+				end
+				return table.concat(ids, ',')
+			end
+			local before = hovered()
+			Elements:update_proximities()
+			if hovered() ~= before then request_render() end
+		end
+	end
+end) end)
 mp.observe_property('touch-pos', 'native', handle_touch_pos)
 
 -- Key binding groups
